@@ -4,9 +4,17 @@
   const root = byId("codex-quota-charts");
   const launcher = root.querySelector(".cq-launcher");
   const panel = byId("cq-panel");
-  const layout = new URL(location.href).searchParams.get("layout") ?? "combined";
+  const params = new URL(location.href).searchParams;
+  const layout = params.get("layout") ?? "combined";
+  const slidingPopup = layout === "popup" && params.get("slide") === "1";
+  const popupSurface = root.querySelector(".cq-window");
+  const cardList = byId("card-list");
+  const cardDetails = cardList.closest("details");
+  const reserveCardSpace = slidingPopup && CSS.supports("interpolate-size: allow-keywords")
+    && CSS.supports("selector(details::details-content)");
   root.dataset.layout = layout;
   if (layout === "popup") panel.hidden = false;
+  if (slidingPopup) document.documentElement.dataset.popupSlide = "";
   const plot = byId("quota-plot");
   const yLabels = root.querySelectorAll(".cq-ylabels > span");
   const plotHover = byId("plot-hover");
@@ -32,6 +40,11 @@
   let activeDate = null;
   let bridge = null;
   let accountDays = "";
+  let cardSnapshot = "";
+  let reportedHeight = 0;
+  let reportedMaskHeight = 0;
+  let observedWidth = 0;
+  let popupRevision = 0;
   let plotGeometry = null;
   let hoverPointer = null;
   let speedRange = 0;
@@ -64,7 +77,28 @@
   }
 
   function resize() {
-    if (layout === "popup") bridge?.resize(Math.ceil(root.getBoundingClientRect().height));
+    if (layout !== "popup" || !bridge) return;
+    const surfaceHeight = popupSurface.getBoundingClientRect().height;
+    let height = surfaceHeight;
+    let maskHeight = 0;
+    if (reserveCardSpace) {
+      const visibleCardHeight = parseFloat(getComputedStyle(cardDetails, "::details-content").blockSize);
+      height += cardList.getBoundingClientRect().height - visibleCardHeight;
+      if (!cardDetails.open && visibleCardHeight === 0) maskHeight = Math.ceil(surfaceHeight);
+    }
+    // Avoid rounding a subpixel difference in the CSS transition into a native resize.
+    height = Math.ceil(Math.round(height * 64) / 64);
+    if (height !== reportedHeight) {
+      reportedHeight = height;
+      bridge.resize(height);
+    }
+    reportPopupMask(maskHeight);
+  }
+
+  function reportPopupMask(height) {
+    if (!reserveCardSpace || !bridge || height === reportedMaskHeight) return;
+    reportedMaskHeight = height;
+    bridge.setPopupMaskHeight(height);
   }
 
   function setExpanded(expanded) {
@@ -74,12 +108,55 @@
     resize();
   }
 
+  if (slidingPopup) {
+    window.hudPreparePopup = revision => {
+      let previousSize;
+      let framesLeft = 8;
+      const measure = () => {
+        const { width, height } = popupSurface.getBoundingClientRect();
+        const size = width + "x" + height;
+        if (size === previousSize || --framesLeft === 0) {
+          resize();
+          bridge?.popupSlideReady(revision);
+        } else {
+          previousSize = size;
+          requestAnimationFrame(measure);
+        }
+      };
+      requestAnimationFrame(measure);
+    };
+    window.hudSetPopupOpen = (open, revision, animate = true) => {
+      popupRevision = revision;
+      root.toggleAttribute("data-popup-animate", animate);
+      root.dataset.popupResting = "false";
+      root.dataset.popupOpen = String(open);
+      // Flush the style change so the active CSS transition can be observed.
+      const transform = getComputedStyle(popupSurface).transform;
+      const motion = popupSurface.getAnimations().find(animation => animation.transitionProperty === "transform");
+      const finished = () => {
+        if (revision !== popupRevision) return;
+        root.dataset.popupResting = String(open);
+        if (!open) root.scrollTop = 0;
+        bridge?.popupSlideFinished(open, revision);
+      };
+      if (animate && motion && transform !== "none") motion.finished.then(finished, () => {});
+      else finished();
+    };
+  }
+
   window.hudSetAppearance = ({ dark, popupBackground }) => {
     document.documentElement.dataset.hostTheme = dark ? "dark" : "light";
     if (popupBackground) document.documentElement.style.setProperty("--cq-popup-background", popupBackground);
   };
 
   launcher.addEventListener("click", () => setExpanded(panel.hidden));
+  cardDetails.querySelector("summary").addEventListener("click", () => {
+    if (!cardDetails.open) reportPopupMask(0);
+  });
+  cardDetails.addEventListener("toggle", () => {
+    cardList.inert = !cardDetails.open;
+    resize();
+  });
   byId("close-popup").addEventListener("click", () => {
     if (layout === "popup") bridge?.closePopup();
     else setExpanded(false);
@@ -141,11 +218,13 @@
   }
 
   function renderCards([count, deadlines] = [null, null]) {
+    const encoded = JSON.stringify([count, deadlines]);
+    if (encoded === cardSnapshot) return;
+    cardSnapshot = encoded;
     put("card-count", count ?? "—");
     put("card-expiry", deadlines?.length ? "最早到期 · " + cardStamp.format(deadlines[0] * 1000)
       : count === 0 ? "暂无可用重置卡" : count == null ? "等待同步" : "到期时间待同步");
-    const list = byId("card-list");
-    list.replaceChildren();
+    cardList.replaceChildren();
     for (const deadline of deadlines ?? []) {
       const item = document.createElement("li");
       const title = document.createElement("span");
@@ -154,12 +233,12 @@
       time.dateTime = new Date(deadline * 1000).toISOString();
       time.textContent = cardStamp.format(deadline * 1000) + " 到期";
       item.append(title, time);
-      list.append(item);
+      cardList.append(item);
     }
     if (count && (deadlines?.length ?? 0) < count) {
       const item = document.createElement("li");
       item.textContent = "部分到期时间待同步";
-      list.append(item);
+      cardList.append(item);
     }
   }
 
@@ -476,10 +555,13 @@
     resize();
   };
 
-  new ResizeObserver(() => {
-    renderPlot();
+  new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width !== observedWidth) {
+      observedWidth = entry.contentRect.width;
+      renderPlot();
+    }
     resize();
-  }).observe(root);
+  }).observe(popupSurface);
   if (typeof QWebChannel !== "undefined" && window.qt) {
     new QWebChannel(window.qt.webChannelTransport, channel => {
       bridge = channel.objects.hud;

@@ -130,6 +130,10 @@ class CodexWindow:
         # Keep Qt in charge of size and z-order. Coordinates are native screen pixels.
         self.user.SetWindowPos(window, None, x, y, 0, 0, 0x0015)
 
+    def place(self, window, x, y, width, height):
+        # Resize and move the popup together, preserving z-order and activation.
+        return self.user.SetWindowPos(window, None, x, y, width, height, 0x0014)
+
     def remove_frame(self, window):
         no_border = wintypes.DWORD(0xFFFFFFFE)
         self.dwm.DwmSetWindowAttribute(window, 34, ctypes.byref(no_border), ctypes.sizeof(no_border))

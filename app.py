@@ -49,7 +49,7 @@ def launch(preview):
     for key in ("QTWEBENGINE_REMOTE_DEBUGGING", "QTWEBENGINE_DISABLE_SANDBOX", "QTWEBENGINE_CHROMIUM_FLAGS"):
         os.environ.pop(key, None)
     from PySide6.QtCore import QLockFile, QObject, QPointF, QRectF, QSettings, QTimer, QUrl, Qt, Slot
-    from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen, QPolygonF, QRegion, QShortcut
+    from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPen, QPolygonF, QRegion, QShortcut
     from PySide6.QtWebChannel import QWebChannel
     from PySide6.QtWebEngineCore import (
         QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor,
@@ -63,7 +63,7 @@ def launch(preview):
     data_dir = Path(os.environ["LOCALAPPDATA"]) / "CodexQuotaHud"
     data_dir.mkdir(exist_ok=True)
     popup_url = QUrl.fromLocalFile(str(ROOT / "panel.html"))
-    popup_url.setQuery("layout=popup")
+    popup_url.setQuery("layout=popup&slide=1")
     assets = {QUrl.fromLocalFile(str(ROOT / name)).toString() for name in ("panel.css", "panel.js")}
     assets.add(popup_url.toString())
     bridge_script = QUrl("qrc:///qtwebchannel/qwebchannel.js")
@@ -89,6 +89,19 @@ def launch(preview):
         @Slot()
         def closePopup(self):
             QTimer.singleShot(0, lambda: hud.toggle_popup(False))
+
+        @Slot(bool, int)
+        def popupSlideFinished(self, expanded, revision):
+            hud.popup_slide_finished(expanded, revision)
+
+        @Slot(int)
+        def popupSlideReady(self, revision):
+            hud.popup_slide_ready(revision)
+
+        @Slot(int)
+        def setPopupMaskHeight(self, height):
+            hud.popup_mask_height = max(0, height)
+            hud.apply_popup_mask()
 
         @Slot(bool, int)
         def setFiveHourVisible(self, visible, revision):
@@ -260,19 +273,17 @@ def launch(preview):
             self.expanded = False
             self.popup_requested = False
             self.ready = False
+            self.popup_height_ready = False
             self.current_json = None
-            self.popup_alignment = None
-            self.popup_progress = 0.0
-            self.popup_mask_size = None
+            self.popup_space = None
+            self.popup_geometry = None
+            self.popup_mask_height = 0
+            self.popup_mask = None
+            self.popup_revision = 0
             self.appearance = None
             self.pending_appearance = None
             self.next_theme = 0
             self.launcher_position = None
-            self.animation = QTimer(app)
-            self.animation.setInterval(15)
-            self.animation.timeout.connect(self.step_popup)
-            self.transition = None
-
             self.profile = QWebEngineProfile(app)
             self.interceptor = LocalResources(self.profile)
             self.profile.setUrlRequestInterceptor(self.interceptor)
@@ -312,9 +323,10 @@ def launch(preview):
 
         def build_popup(self):
             view = QWebEngineView()
+            view.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             self.setup_window(view, "Codex Quota HUD details", 456, self.height)
             page = LocalPage(self.profile, view)
-            page.setBackgroundColor(QColor("#f2f4f8"))
+            page.setBackgroundColor(Qt.GlobalColor.transparent)
             view.setPage(page)
             for name in (
                 "JavascriptCanOpenWindows", "LocalStorageEnabled", "LocalContentCanAccessRemoteUrls",
@@ -334,17 +346,20 @@ def launch(preview):
             self.current_json = None
             self.apply_appearance()
             self.render()
-            if ok and self.popup_requested:
+            if ok and self.popup_height_ready and self.popup_requested:
                 QTimer.singleShot(0, lambda: self.toggle_popup(self.popup_requested))
             if not ok:
                 self.tray.showMessage("Codex 用量与额度", "本地面板加载失败")
 
         def set_height(self, height):
-            size = self.view.screen().availableGeometry()
-            height = max(100, min(height, size.height() - 80))
+            first_measurement = not self.popup_height_ready
+            self.popup_height_ready = True
+            height = max(100, height)
             if height != self.height:
                 self.height = height
-                self.follow()
+                self.place_popup()
+            if first_measurement and self.ready and self.popup_requested:
+                QTimer.singleShot(0, lambda: self.toggle_popup(self.popup_requested))
 
         def apply_appearance(self):
             if not self.appearance:
@@ -353,77 +368,85 @@ def launch(preview):
             popup_fill = background.darker(124).name() if self.appearance["dark"] else background.lighter(105).name()
             payload = json.dumps({**self.appearance, "popupBackground": popup_fill})
             self.view.set_appearance(self.appearance)
-            self.popup.page().setBackgroundColor(QColor(popup_fill))
             if self.ready:
                 self.popup.page().runJavaScript("window.hudSetAppearance?.(" + payload + ")")
 
         def toggle_popup(self, expanded):
             self.popup_requested = expanded
-            if expanded == self.expanded or (expanded and not self.ready):
+            if expanded == self.expanded or (expanded and not (self.ready and self.popup_height_ready)):
                 return
             self.follow()
-            if expanded and not self.popup_alignment:
+            if expanded and not self.popup_space:
                 self.popup_requested = False
                 return
             self.expanded = expanded
             self.view.show_open(expanded)
-            initial = self.popup_progress
-            target = 1.0 if expanded else 0.0
-            if initial == target:
-                self.animation.stop()
-                self.animate_popup(target)
-                return
-            duration = max(.04, (.18 if expanded else .145) * abs(target - initial))
-            self.transition = (time.monotonic(), duration, initial, target)
-            self.animation.start()
+            self.popup_revision += 1
+            revision = self.popup_revision
+            if expanded and not self.popup.isVisible():
+                self.popup.show()
+                self.popup.page().runJavaScript(f"window.hudPreparePopup?.({revision})")
+            else:
+                self.set_popup_slide(expanded, revision)
+                if not expanded:
+                    QTimer.singleShot(560, lambda: self.popup_slide_finished(False, revision))
 
-        def step_popup(self):
-            started, duration, initial, target = self.transition
-            fraction = min(1, (time.monotonic() - started) / duration)
-            eased = 1 - (1 - fraction) ** 3 if target else fraction * fraction * (3 - 2 * fraction)
-            self.animate_popup(initial + (target - initial) * eased)
-            if fraction == 1:
-                self.animation.stop()
+        def set_popup_slide(self, expanded, revision, animate=True):
+            args = json.dumps([expanded, revision, animate])
+            self.popup.page().runJavaScript("window.hudSetPopupOpen?.(..." + args + ")")
+
+        def popup_slide_ready(self, revision):
+            if revision == self.popup_revision and self.expanded:
+                self.set_popup_slide(True, revision)
+
+        def popup_slide_finished(self, expanded, revision):
+            if revision == self.popup_revision and not expanded and not self.expanded:
+                self.popup.hide()
 
         def clear_popup(self):
             self.popup_requested = False
             if self.expanded or self.popup.isVisible():
-                self.animation.stop()
                 self.expanded = False
-                self.popup_progress = 0.0
                 self.popup.hide()
                 self.view.show_open(False)
-            self.popup_alignment = None
+                if self.ready:
+                    self.popup_revision += 1
+                    self.set_popup_slide(False, self.popup_revision, animate=False)
+            self.popup_space = None
 
-        def animate_popup(self, progress):
-            self.popup_progress = float(progress)
-            if self.popup_progress <= 0 or not self.popup_alignment:
-                self.popup.hide()
+        def place_popup(self):
+            if not self.popup_space:
                 return
-            x, y, width, height, scale = self.popup_alignment
-            if width != self.popup.width() or height != self.popup.height():
-                self.popup.resize(width, height)
-            if self.popup_mask_size != (width, height):
-                self.popup_mask_size = width, height
-                mask = QPainterPath()
-                mask.addRoundedRect(0, 0, width, height, 11, 11)
-                self.popup.setMask(QRegion(mask.toFillPolygon().toPolygon()))
-            self.win.move(int(self.popup.winId()), x, y + round((1 - self.popup_progress) * 5 * scale))
-            self.popup.setWindowOpacity(self.popup_progress)
-            if not self.popup.isVisible():
-                self.popup.show()
+            x, bottom, width, max_height, scale = self.popup_space
+            width_px = round(width * scale)
+            height_px = round(min(self.height, max_height) * scale)
+            geometry = (x, bottom - height_px, width_px, height_px)
+            if geometry != self.popup_geometry and self.win.place(int(self.popup.winId()), *geometry):
+                self.popup_geometry = geometry
+                self.apply_popup_mask()
+
+        def apply_popup_mask(self):
+            height = self.popup.height()
+            content = self.popup_mask_height
+            bounds = (0, height - content, self.popup.width(), content) if 0 < content < height else None
+            if bounds != self.popup_mask:
+                self.popup_mask = bounds
+                if bounds:
+                    self.popup.setMask(QRegion(*bounds))
+                else:
+                    self.popup.clearMask()
 
         def refresh(self):
             self.next_account = 0
 
         def follow(self):
+            max_height = max(100, self.view.screen().availableGeometry().height() - 80)
             if preview:
                 bounds, scale = self.win.bounds(int(self.view.winId()))
                 width = 456
                 left = (bounds[0] + bounds[2] - round(width * scale)) // 2
-                self.popup_alignment = (left, bounds[1] - round((self.height + 6) * scale), width, self.height, scale)
-                if self.popup.isVisible():
-                    self.animate_popup(self.popup_progress)
+                self.popup_space = (left, bounds[1] - round(6 * scale), width, max_height, scale)
+                self.place_popup()
                 return
             foreground = self.win.foreground()
             own_window = self.win.pid(foreground) == os.getpid()
@@ -478,11 +501,11 @@ def launch(preview):
             if not self.view.isVisible():
                 self.view.show()
             popup = composer_position(bounds, anchor["composer"], anchor["row"], anchor["controls"],
-                                      scale, self.height, True)
+                                      scale, max_height, True)
             if popup:
-                self.popup_alignment = (*popup, scale)
-                if self.popup.isVisible():
-                    self.animate_popup(self.popup_progress)
+                left, top, width, available_height = popup
+                self.popup_space = (left, top + round(available_height * scale), width, available_height, scale)
+                self.place_popup()
             else:
                 self.clear_popup()
 

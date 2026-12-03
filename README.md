@@ -31,7 +31,7 @@ Windows 版 Codex App 的输入框底栏小窗。可查看周额度、使用速�
 ```powershell
 python -m unittest discover -s tests -v
 python app.py --check
-python build_release.py 0.2.0
+python build_release.py 0.2.1
 ```
 
 `--check` 只报告字段是否可用。界面测试需要 Edge 和 Playwright。打包脚本按文件清单生成 ZIP 和 SHA-256，输出在 `dist`。

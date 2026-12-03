@@ -64,10 +64,10 @@
   #codex-quota-charts .cq-quota-reset > span { color: var(--cq-reset); }
   #codex-quota-charts .cq-quota-ring { position: relative; display: grid; place-items: center; width: 55px; height: 55px; }
   #codex-quota-charts :is(.cq-quota-ring,.cq-speed-dial)::before { content: ""; position: absolute; inset: 0; border-radius: 50%; mask: radial-gradient(farthest-side, transparent calc(100% - 4.5px), #000 calc(100% - 4px)); }
-  #codex-quota-charts .cq-quota-ring::before { background: conic-gradient(var(--cq-reset) var(--quota-fill, 0%), var(--cq-line) 0); }
+  #codex-quota-charts .cq-quota-ring::before { background: conic-gradient(var(--cq-reset) var(--quota-fill, 0%), var(--cq-dial-track, var(--cq-line)) 0); }
   #codex-quota-charts .cq-balance { position: relative; font-size: 16px; line-height: 1; }
   #codex-quota-charts .cq-speed-dial { position: relative; display: grid; align-items: end; justify-items: center; width: 64px; height: 37px; overflow: hidden; }
-  #codex-quota-charts .cq-speed-dial::before { bottom: auto; height: 64px; background: conic-gradient(from 270deg, var(--cq-forecast-color) 0 var(--speed-sweep, 0deg), var(--cq-line) 0 180deg, transparent 0); }
+  #codex-quota-charts .cq-speed-dial::before { bottom: auto; height: 64px; background: conic-gradient(from 270deg, var(--cq-forecast-color) 0 var(--speed-sweep, 0deg), var(--cq-dial-track, var(--cq-line)) 0 180deg, transparent 0); }
   #codex-quota-charts #forecast-rate { position: relative; font-size: 15px; line-height: 1; padding-bottom: 2px; white-space: nowrap; }
   #codex-quota-charts #forecast-rate small { padding-inline-start: 2px; font-size: 10px; font-weight: 500; color: var(--cq-muted); }
   #codex-quota-charts .cq-risk { display: inline-flex; align-items: center; gap: 6px; border-radius: 7px; padding: 4px 7px; color: var(--cq-forecast-color); background: var(--cq-forecast-surface); font-size: 12px; }
@@ -127,7 +127,7 @@
   }
   #codex-quota-charts #plot-hover-value { color: var(--cq-ink); font-size: 13px; white-space: pre-line; }
   #codex-quota-charts .cq-plot-tooltip[data-kind="gap"] #plot-hover-value { font-size: 11px; font-weight: 400; }
-  #codex-quota-charts .cq-grid { stroke: var(--cq-line); stroke-width: 1; }
+  #codex-quota-charts .cq-grid { stroke: var(--cq-grid-line, var(--cq-line)); stroke-width: 1; }
   #codex-quota-charts .cq-grid-minor { stroke-opacity: .55; }
   #codex-quota-charts .cq-gradient-top { stop-color: var(--cq-curve); stop-opacity: .15; }
   #codex-quota-charts .cq-gradient-bottom { stop-color: var(--cq-curve); stop-opacity: .02; }
@@ -164,6 +164,20 @@
   #codex-quota-charts .cq-resets summary { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; border-radius: 9px; background: var(--cq-subtle); }
   #codex-quota-charts .cq-resets summary::-webkit-details-marker { display: none; }
   #codex-quota-charts .cq-resets[open] .cq-ticket-stub svg { transform: rotate(180deg); }
+  #codex-quota-charts .cq-resets { --cq-card-motion: 285ms cubic-bezier(.32,.12,.25,1); }
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    #codex-quota-charts .cq-resets { interpolate-size: allow-keywords; }
+    #codex-quota-charts .cq-resets::details-content {
+      content-visibility: visible; block-size: 0; overflow: clip;
+      transition: block-size var(--cq-card-motion);
+    }
+    #codex-quota-charts .cq-resets[open]::details-content { block-size: auto; }
+  }
+  #codex-quota-charts .cq-resets .cq-chevron { transition: transform var(--cq-card-motion); }
+  @media (prefers-reduced-motion: reduce) {
+    #codex-quota-charts .cq-resets::details-content,
+    #codex-quota-charts .cq-resets .cq-chevron { transition: none; }
+  }
   #codex-quota-charts .cq-ticket-main, #codex-quota-charts .cq-ticket-stub { display: flex; align-items: center; gap: 9px; padding: 8px 10px; }
   #codex-quota-charts .cq-ticket-stub { position: relative; border-inline-start: 1px dashed var(--cq-blue-light); border-radius: 0 9px 9px 0; background: var(--cq-blue-soft); color: var(--cq-blue); }
   #codex-quota-charts .cq-ticket-stub::before, #codex-quota-charts .cq-ticket-stub::after { content: ""; position: absolute; inset-inline-start: -5px; width: 9px; height: 9px; border-radius: 50%; background: var(--cq-paper); }
@@ -177,7 +191,8 @@
   #codex-quota-charts .cq-resets li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px 8px; padding: 5px 10px; }
   #codex-quota-charts .cq-text-button { background: var(--cq-subtle); border: 1px solid var(--cq-line); border-radius: 5px; padding: 2px 7px; color: var(--cq-blue); font-size: 12px; }
   #codex-quota-charts .cq-panel-actions { display: flex; align-items: center; gap: 7px; }
-  #codex-quota-charts #close-popup { color: var(--cq-muted); border: 0; background: transparent; font-size: 11px; }
+  #codex-quota-charts #close-popup { display: grid; place-items: center; color: var(--cq-muted); border: 0; background: transparent; }
+  #codex-quota-charts #close-popup .cq-chevron { border-color: currentColor; }
   #codex-quota-charts #close-popup:hover { color: var(--cq-ink); background: var(--cq-subtle); }
   @media (max-width: 375px) {
     #codex-quota-charts .cq-panel { padding: 10px; }
@@ -212,18 +227,40 @@
   #codex-quota-charts[data-layout="popup"] {
     --cq-paper: var(--cq-popup-background, light-dark(#ffffff, #30302f));
     --cq-subtle: color-mix(in srgb, var(--cq-paper) 94%, var(--cq-ink));
-    --cq-plot-surface: color-mix(in srgb, var(--cq-paper) 94%, #000);
+    --cq-plot-surface: color-mix(in srgb, var(--cq-paper) 96%, light-dark(var(--cq-ink), #000));
     --cq-ink: light-dark(#222222, #f2f2f1);
     --cq-muted: light-dark(#545450, #c4c4c1);
     --cq-line: color-mix(in srgb, var(--cq-ink) 12%, var(--cq-paper));
+    --cq-grid-line: color-mix(in srgb, var(--cq-ink) 9%, var(--cq-plot-surface));
+    --cq-dial-track: color-mix(in srgb, var(--cq-ink) 18%, var(--cq-paper));
+    --cq-curve: light-dark(#006bc2, #008aff);
+    --cq-blue: light-dark(#1e5790, #91bbeb);
+    --cq-blue-light: light-dark(#547aa0, #6f90b1);
     font-size: 12px;
   }
   #codex-quota-charts[data-layout="popup"] .cq-titlebar { display: none; }
   #codex-quota-charts[data-layout="popup"] .cq-window { border-radius: 11px; overflow: hidden; }
+  html[data-popup-slide] { overflow: hidden; }
+  html[data-popup-slide] #codex-quota-charts {
+    display: flex; flex-direction: column; justify-content: safe flex-end;
+    height: 100vh; overflow: hidden; scrollbar-width: none; overflow-anchor: none;
+  }
+  html[data-popup-slide] #codex-quota-charts[data-popup-resting="true"] { overflow-y: auto; }
+  html[data-popup-slide] #codex-quota-charts .cq-window { flex: none; transform: translateY(100%); }
+  html[data-popup-slide] #codex-quota-charts[data-popup-animate] .cq-window {
+    transition: transform 285ms cubic-bezier(.45,0,.72,.65);
+  }
+  html[data-popup-slide] #codex-quota-charts[data-popup-open="true"] .cq-window { transform: translateY(0); }
+  html[data-popup-slide] #codex-quota-charts[data-popup-animate][data-popup-open="true"] .cq-window {
+    transition: transform 345ms cubic-bezier(.25,.65,.35,1);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html[data-popup-slide] #codex-quota-charts[data-popup-animate][data-popup-open] .cq-window { transition: none; }
+  }
   #codex-quota-charts[data-layout="popup"] .cq-panel { gap: 9px; padding: 8px 12px 9px; border: 0; }
   #codex-quota-charts[data-layout="popup"] .cq-panel-heading { min-height: 25px; }
   #codex-quota-charts[data-layout="popup"] .cq-panel-actions { gap: 9px; }
-  #codex-quota-charts[data-layout="popup"] #close-popup { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; font-size: 18px; line-height: 1; cursor: pointer; }
+  #codex-quota-charts[data-layout="popup"] #close-popup { width: 24px; height: 24px; padding: 0; border-radius: 6px; cursor: pointer; }
   #codex-quota-charts[data-layout="popup"] h2 { font-size: 15px; }
   #codex-quota-charts[data-layout="popup"] h3 { font-size: 12px; }
   #codex-quota-charts[data-layout="popup"] .cq-secondary { font-size: 11px; }
@@ -233,13 +270,15 @@
   #codex-quota-charts[data-layout="popup"] .cq-quota-heading { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
   #codex-quota-charts[data-layout="popup"] .cq-risk {
     min-width: 0; max-width: 100%; justify-self: end; padding: 3px 7px; border-radius: 5px; font-size: 11px;
-    background: color-mix(in srgb, var(--cq-forecast-color) 9%, var(--cq-paper));
+    background: color-mix(in srgb, var(--cq-forecast-color) 7%, var(--cq-paper));
   }
   #codex-quota-charts[data-layout="popup"] #forecast-status { overflow-wrap: anywhere; }
   #codex-quota-charts[data-layout="popup"] .cq-risk[data-forecast="waiting"] { background: var(--cq-subtle); }
   #codex-quota-charts[data-layout="popup"] .cq-trend { gap: 5px; padding: 6px 8px 3px; border: 1px solid var(--cq-line); border-radius: 8px; background: var(--cq-plot-surface); }
   #codex-quota-charts[data-layout="popup"] .cq-chart-caption { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px 14px; margin-bottom: 0; }
   #codex-quota-charts[data-layout="popup"] .cq-key-actual { width: 12px; height: 2px; border-radius: 1px; }
+  #codex-quota-charts[data-layout="popup"] .cq-gradient-top { stop-opacity: .10; }
+  #codex-quota-charts[data-layout="popup"] .cq-gradient-bottom { stop-opacity: .015; }
   #codex-quota-charts[data-layout="popup"] :is(.cq-plot,.cq-ylabels) { height: 104px; }
   #codex-quota-charts[data-layout="popup"] .cq-tokens { gap: 6px; padding: 7px 0 0; border-top: 1px solid var(--cq-line); }
   #codex-quota-charts[data-layout="popup"] .cq-totals { gap: 0; }
@@ -259,7 +298,7 @@
   #codex-quota-charts[data-layout="popup"] .cq-ticket-stub { border: 0; color: var(--cq-ink); background: transparent; }
   #codex-quota-charts[data-layout="popup"] .cq-ticket-stub::before,
   #codex-quota-charts[data-layout="popup"] .cq-ticket-stub::after { content: none; }
-  #codex-quota-charts[data-layout="popup"] .cq-reset-icon { width: 26px; height: 26px; border-radius: 6px; background: var(--cq-subtle); color: var(--cq-reset); font-size: 17px; }
+  #codex-quota-charts[data-layout="popup"] .cq-reset-icon { width: 26px; height: 26px; border-radius: 6px; background: var(--cq-subtle); color: var(--cq-muted); font-size: 17px; }
   #codex-quota-charts[data-layout="popup"] .cq-reset-count { color: var(--cq-muted); }
   #codex-quota-charts[data-layout="popup"] .cq-reset-count strong { color: var(--cq-ink); font-size: 16px; }
   @media (max-width: 380px) {

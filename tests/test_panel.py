@@ -15,6 +15,110 @@ PANEL = Path(__file__).resolve().parents[1] / "panel.html"
 
 @unittest.skipUnless(sync_playwright and EDGE.is_file(), "Edge and Playwright are required for panel tests")
 class PanelTests(unittest.TestCase):
+    def test_popup_slides_the_full_viewport_and_can_reverse(self):
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.launch(executable_path=str(EDGE))
+            page = browser.new_page(viewport={"width": 395, "height": 500})
+            page.add_init_script("""
+                window.slideCompletions = [];
+                window.qt = {webChannelTransport: {}};
+                window.QWebChannel = function (_, ready) {
+                    ready({objects: {hud: {
+                        resize() {},
+                        setPopupMaskHeight() {},
+                        popupSlideFinished(...args) { window.slideCompletions.push(args); },
+                    }}});
+                };
+            """)
+            page.goto(PANEL.as_uri() + "?layout=popup&slide=1")
+            self.assertEqual(page.evaluate("typeof window.hudSetPopupOpen"), "function")
+            top = "() => document.querySelector('.cq-window').getBoundingClientRect().top"
+            self.assertGreaterEqual(page.evaluate(top), 500)
+            resting_top = 500 - page.locator(".cq-window").bounding_box()["height"]
+            opening = page.evaluate("""
+                async () => {
+                    const shell = document.querySelector('.cq-window');
+                    window.hudSetPopupOpen(true, 1);
+                    const frames = [];
+                    for (let frame = 0; frame < 26; frame++) {
+                        await new Promise(requestAnimationFrame);
+                        frames.push(shell.getBoundingClientRect().top);
+                    }
+                    return frames;
+                }
+            """)
+            self.assertGreater(len(set(opening)), 5)
+            self.assertEqual(opening, sorted(opening, reverse=True))
+            self.assertAlmostEqual(opening[-1], resting_top, delta=1)
+            self.assertGreater(opening[0] - opening[2], opening[4] - opening[6])
+            page.evaluate("window.hudSetPopupOpen(false, 2)")
+            page.wait_for_function("""restingTop => {
+                const top = document.querySelector('.cq-window').getBoundingClientRect().top;
+                return top > restingTop + 35 && top < 460;
+            }""", arg=resting_top)
+            page.evaluate("window.hudSetPopupOpen(true, 3)")
+            page.wait_for_function("() => window.slideCompletions.some(([, revision]) => revision === 3)")
+            self.assertFalse(page.evaluate("window.slideCompletions.some(([, revision]) => revision === 2)"))
+            page.evaluate("window.hudSetPopupOpen(false, 4)")
+            page.wait_for_function("() => window.slideCompletions.some(([, revision]) => revision === 4)")
+            self.assertGreaterEqual(page.evaluate(top), 500)
+            browser.close()
+
+    def test_reset_cards_reveal_height_smoothly_and_keep_existing_rows(self):
+        now = 1796200000
+        snapshot = {"now": now, "cards": [2, [now + 86400, now + 172800]]}
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.launch(executable_path=str(EDGE))
+            page = browser.new_page(viewport={"width": 395, "height": 720})
+            page.add_init_script("""
+                window.resizeReports = [];
+                window.maskReports = [];
+                window.qt = {webChannelTransport: {}};
+                window.QWebChannel = function (_, ready) {
+                    ready({objects: {hud: {
+                        resize(height) { window.resizeReports.push(height); },
+                        setPopupMaskHeight(height) { window.maskReports.push(height); },
+                        popupSlideFinished() {},
+                    }}});
+                };
+            """)
+            page.goto(PANEL.as_uri() + "?layout=popup&slide=1")
+            page.evaluate("window.hudSetData", snapshot)
+            page.evaluate("window.hudSetPopupOpen(true, 1, false)")
+            page.evaluate("() => { window.resizeReports.length = 0; window.maskReports = window.maskReports.slice(-1); }")
+            heights = """
+                async () => {
+                    const panel = document.getElementById('codex-quota-charts');
+                    const surface = panel.querySelector('.cq-window');
+                    const height = () => Math.ceil(surface.getBoundingClientRect().height);
+                    const frames = [height()];
+                    panel.querySelector('.cq-resets summary').click();
+                    for (let frame = 0; frame < 24; frame++) {
+                        await new Promise(requestAnimationFrame);
+                        frames.push(height());
+                    }
+                    return frames;
+                }
+            """
+            opening = page.evaluate(heights)
+            self.assertGreater(opening[-1], opening[0])
+            self.assertGreater(len(set(opening)), 3)
+            self.assertEqual(opening, sorted(opening))
+            self.assertAlmostEqual(page.locator(".cq-window").evaluate("node => node.getBoundingClientRect().bottom"), 720)
+            page.evaluate("""() => { window.firstCard = document.querySelector('#card-list li'); }""")
+            page.evaluate("window.hudSetData", {**snapshot, "now": now + 5})
+            self.assertTrue(page.evaluate("window.firstCard === document.querySelector('#card-list li')"))
+            closing = page.evaluate(heights)
+            self.assertEqual(closing[-1], opening[0])
+            self.assertGreater(len(set(closing)), 3)
+            self.assertEqual(closing, sorted(closing, reverse=True))
+            self.assertEqual(page.evaluate("window.resizeReports"), [])
+            mask_values = page.evaluate("window.maskReports")
+            self.assertGreater(mask_values[0], 0)
+            self.assertEqual(mask_values, [mask_values[0], 0, mask_values[0]])
+            expect(page.get_by_role("button", name="收起", exact=True)).to_be_visible(timeout=1500)
+            browser.close()
+
     def test_five_hour_view_switches_trend_and_honors_account_preference(self):
         now = int(datetime.fromisoformat("2026-12-03T16:00:00+08:00").timestamp())
         snapshot = {
