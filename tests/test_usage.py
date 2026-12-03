@@ -1,12 +1,14 @@
 import json
 import unittest
 from datetime import date
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 from usage import (
     AccountSnapshot, Quota, QuotaHistory,
-    account_usage, installed_cli, rpc_message, weekly_quota,
+    account_usage, installed_cli, read_account, rpc_message, weekly_quota,
 )
 
 
@@ -59,6 +61,64 @@ class AccountTests(unittest.TestCase):
             "codex": {"primary": {"windowDurationMins": 300}, "secondary": window},
         }})
         self.assertEqual(result, Quota(28, 4000000))
+
+    def test_read_account_exposes_the_returned_five_hour_window_for_plus_only(self):
+        short = {"usedPercent": 36, "windowDurationMins": 300, "resetsAt": 3100000}
+        week = {"usedPercent": 32, "windowDurationMins": 10080, "resetsAt": 3600000}
+        for plan, primary, expected in (
+            ("plus", short, Quota(64, 3100000)),
+            ("plus", None, None),
+            ("plus", {**short, "resetsAt": None}, None),
+            ("pro", short, None),
+            ("prolite", short, None),
+        ):
+            with self.subTest(plan=plan, primary=primary):
+                replies = [
+                    {"id": 1, "result": {}},
+                    {"id": 2, "result": {"account": {"type": "chatgpt", "email": "test@example.test", "planType": plan}}},
+                    {"id": 3, "result": {"rateLimitsByLimitId": {
+                        "other": {"primary": short},
+                        "codex": {"limitId": "codex", "primary": primary, "secondary": week},
+                    }}},
+                    {"id": 4, "result": {"dailyUsageBuckets": [], "summary": {"lifetimeTokens": 0}}},
+                ]
+                process = Mock(stdin=StringIO(), stdout=StringIO("\n".join(map(json.dumps, replies))))
+                with patch("usage.installed_cli", return_value=Path("codex.exe")), patch("usage.subprocess.Popen", return_value=process):
+                    _, parsed = read_account(date(2026, 12, 3))
+                self.assertEqual(parsed.get("five_hour"), expected)
+                self.assertEqual(parsed.get("weekly"), Quota(68, 3600000))
+
+    def test_short_window_clears_when_account_or_available_quota_changes(self):
+        account = AccountSnapshot()
+        short = Quota(64, 3100000)
+        week = Quota(68, 3600000)
+        account.update("plus-a", {"weekly": week, "five_hour": short})
+        account.update("plus-a", {"days": []})
+        self.assertEqual(account.five_hour, short)
+        account.update("plus-a", {"weekly": week, "five_hour": None})
+        self.assertIsNone(account.five_hour)
+        account.update("plus-a", {"weekly": week, "five_hour": short})
+        account.update("pro-a", {"days": []})
+        self.assertIsNone(account.five_hour)
+
+    def test_five_hour_forecast_filters_out_of_cycle_and_uses_the_last_hour(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "history.json"
+            now = 3000000
+            reset = now + 9000
+            history = QuotaHistory(path, window_seconds=18000, forecast_seconds=3600)
+            history.record("a", Quota(99, reset), now - 10800)
+            history.record("a", Quota(99, reset - 18000), now - 10800)
+            history.record("a", Quota(100, reset), now - 7200)
+            history.record("a", Quota(96, reset), now - 3600)
+            quota = Quota(64, reset)
+            history.record("a", quota, now)
+            history = QuotaHistory(path, window_seconds=18000, forecast_seconds=3600)
+            self.assertEqual(history.samples("a", quota), [(now - 7200, 100), (now - 3600, 96), (now, 64)])
+            estimate = history.forecast("a", quota, now)
+            self.assertEqual(estimate.rate_per_hour, 32)
+            self.assertEqual(estimate.empty_at, now + 7200)
+            self.assertEqual(estimate.at_reset, 0)
 
     def test_forecast_only_uses_samples_from_same_reset_window(self):
         with TemporaryDirectory() as directory:

@@ -1,5 +1,6 @@
 import re
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 try:
@@ -14,6 +15,66 @@ PANEL = Path(__file__).resolve().parents[1] / "panel.html"
 
 @unittest.skipUnless(sync_playwright and EDGE.is_file(), "Edge and Playwright are required for panel tests")
 class PanelTests(unittest.TestCase):
+    def test_five_hour_view_switches_trend_and_honors_account_preference(self):
+        now = int(datetime.fromisoformat("2026-12-03T16:00:00+08:00").timestamp())
+        snapshot = {
+            "now": now, "plot_start": now - 86400, "account_revision": 1, "show_five_hour": True,
+            "quota": {"remaining": 68, "reset_at": now + 477000},
+            "estimate": {"basis_seconds": 10800, "rate_per_hour": 0.4, "empty_at": now + 612000, "at_reset": 15},
+            "points": [[now - 600, 69], [now - 300, 68]],
+            "five_hour": {
+                "window_seconds": 18000, "plot_start": now - 9000,
+                "quota": {"remaining": 64, "reset_at": now + 9000},
+                "estimate": {"basis_seconds": 3600, "rate_per_hour": 32, "empty_at": now + 7200, "at_reset": 0},
+                "points": [[now - 3600, 96], [now - 300, 67]],
+            },
+        }
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.launch(executable_path=str(EDGE))
+            page = browser.new_page(viewport={"width": 320, "height": 720})
+            page.add_init_script("""
+                window.preferenceWrites = [];
+                window.qt = { webChannelTransport: {} };
+                window.QWebChannel = function (_, ready) {
+                    ready({objects: {hud: {
+                        resize() {},
+                        setFiveHourVisible(...args) { window.preferenceWrites.push(args); },
+                    }}});
+                };
+            """)
+            page.goto(PANEL.as_uri() + "?layout=popup")
+            page.evaluate("window.hudSetData", snapshot)
+            switch = page.get_by_role("switch", name="显示 5 小时额度")
+            mode = page.get_by_role("button", name="5 小时", exact=True)
+            expect(switch).to_be_checked(timeout=1500)
+            expect(page.locator("#five-hour-balance")).to_have_text("64")
+            expect(page.locator("#weekly-reset-time")).to_have_text("12/09 04:30")
+            expect(page.locator("#five-hour-reset-time")).to_have_text("12/03 18:30")
+            expect(page.locator("#forecast-status")).to_have_text("可撑到重置 · 预计剩 15%")
+            expect(page.locator("#axis-reset > span")).to_have_text(["12/09", "04:30"])
+            weekly_path = page.locator("#plot-observed").get_attribute("d")
+            mode.click()
+            expect(page.locator("#forecast-status")).to_have_text("5 小时 · 预计在重置前耗尽")
+            expect(page.locator("#axis-start > span")).to_have_text(["12/03", "13:30"])
+            expect(page.locator("#axis-exhaustion > span")).to_have_text(["12/03", "18:00"])
+            expect(page.locator("#axis-reset > span")).to_have_text(["12/03", "18:30"])
+            expect(page.locator("#forecast-rate")).to_have_text("0.4%/h")
+            self.assertNotEqual(page.locator("#plot-observed").get_attribute("d"), weekly_path)
+            self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), 320)
+            switch.uncheck()
+            expect(mode).to_be_hidden()
+            expect(page.locator("#five-hour-balance")).to_be_hidden()
+            expect(page.locator("#forecast-status")).to_have_text("可撑到重置 · 预计剩 15%")
+            self.assertEqual(page.evaluate("window.preferenceWrites"), [[False, 1]])
+            page.reload()
+            page.evaluate("window.hudSetData", {**snapshot, "show_five_hour": False})
+            expect(switch).not_to_be_checked()
+            expect(mode).to_be_hidden()
+            page.evaluate("window.hudSetData", {**snapshot, "account_revision": 2, "five_hour": None})
+            expect(switch).to_be_hidden()
+            expect(page.locator("#weekly-reset-time")).to_be_visible()
+            browser.close()
+
     def test_plot_hover_shows_samples_gap_endpoints_and_forecast(self):
         with sync_playwright() as runtime:
             browser = runtime.chromium.launch(executable_path=str(EDGE))

@@ -11,6 +11,10 @@
   const yLabels = root.querySelectorAll(".cq-ylabels > span");
   const plotHover = byId("plot-hover");
   const hoverMark = byId("plot-hover-mark");
+  const trend = byId("quota-trend");
+  const risk = root.querySelector(".cq-risk");
+  const fiveHourToggle = byId("show-five-hour");
+  const chartWindows = byId("chart-windows");
   const zone = "Asia/Shanghai";
   const hourStamp = new Intl.DateTimeFormat("zh-CN", {
     timeZone: zone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -31,6 +35,7 @@
   let plotGeometry = null;
   let hoverPointer = null;
   let speedRange = 0;
+  let chartWindow = "weekly";
   const weekSeconds = 7 * 24 * 3600;
   const samplingGap = 15 * 60;
 
@@ -44,6 +49,18 @@
 
   function resetText(reset) {
     return reset == null ? "—" : cardStamp.format(reset * 1000);
+  }
+
+  function setResetTime(id, label, reset) {
+    const time = byId(id);
+    time.textContent = resetText(reset);
+    if (reset == null) {
+      time.removeAttribute("datetime");
+      time.removeAttribute("aria-label");
+    } else {
+      time.dateTime = new Date(reset * 1000).toISOString();
+      time.setAttribute("aria-label", label + "重置时间 " + time.textContent);
+    }
   }
 
   function resize() {
@@ -251,7 +268,8 @@
   }
 
   function renderPlot() {
-    const { quota, now, plot_start: start, estimate, points } = snapshot;
+    const { quota, plot_start: start, estimate, points, window_seconds: windowSeconds = weekSeconds } = selectedTrend();
+    const { now } = snapshot;
     const height = plot.clientHeight;
     if (!quota || !plot.clientWidth || !height) {
       plotGeometry = null;
@@ -259,7 +277,7 @@
       return;
     }
     const reset = quota.reset_at;
-    const windowStart = reset - weekSeconds;
+    const windowStart = reset - windowSeconds;
     const current = Math.max(windowStart, Math.min(now, reset));
     const observed = (points ?? []).filter(([stamp]) => stamp >= Math.max(start, windowStart) && stamp <= current);
     const empty = estimate?.empty_at;
@@ -331,24 +349,32 @@
     if (hoverPointer) renderPlotHover();
   }
 
-  function renderQuota({ quota, estimate, now, history_span }) {
-    const expired = quota && now >= quota.reset_at;
-    const available = quota && !expired;
-    const knownEstimate = available && estimate;
+  function quotaAvailable(quota) {
+    return quota != null && snapshot.now < quota.reset_at;
+  }
+
+  function forecastState({ quota, estimate }) {
+    const available = quotaAvailable(quota);
+    const knownEstimate = available ? estimate : null;
     const deadline = knownEstimate && Number.isFinite(estimate.empty_at) ? estimate.empty_at : null;
     const early = deadline != null && deadline < quota.reset_at;
-    root.dataset.forecast = early ? "early" : knownEstimate ? "through" : "waiting";
-    const enoughHistory = history_span >= 900;
-    const waiting = expired ? "等待重置数据刷新" : !available ? "等待额度数据"
-      : enoughHistory ? "近期额度变化不足" : "预测需至少 15 分钟记录";
-    const status = early ? (quota.remaining === 0 ? "本周额度已耗尽" : "预计在重置前耗尽")
-      : knownEstimate ? "可撑到重置 · 预计剩 " + pct(estimate.at_reset) : waiting;
+    return { available, knownEstimate, deadline, early, color: early ? "early" : knownEstimate ? "through" : "waiting" };
+  }
+
+  function renderRing(ringId, balanceId, label, quota) {
+    const ring = byId(ringId);
+    put(balanceId, quota ? Number(quota.remaining.toFixed(1)) : "—");
+    ring.style.setProperty("--quota-fill", (quota?.remaining ?? 0) + "%");
+    ring.title = quota ? label + " " + pct(quota.remaining) : "";
+  }
+
+  function renderWeeklyQuota({ quota, estimate }) {
+    const { available, knownEstimate, early, color } = forecastState(snapshot);
+    root.dataset.forecast = color;
     put("compact-quota", available ? pct(quota.remaining) : "—");
-    const balance = byId("quota-balance");
-    balance.textContent = available ? Number(quota.remaining.toFixed(1)) : "—";
-    const ring = byId("quota-ring");
-    ring.style.setProperty("--quota-fill", (available ? quota.remaining : 0) + "%");
-    ring.title = available ? "周额度 " + pct(quota.remaining) : "";
+    renderRing("quota-ring", "quota-balance", "周额度", available ? quota : null);
+    byId("weekly-reset").hidden = quota?.reset_at == null;
+    setResetTime("weekly-reset-time", "周额度", quota?.reset_at);
     const hourly = knownEstimate ? estimate.rate_per_hour : null;
     const showSpeed = Number.isFinite(hourly);
     byId("speed-summary").hidden = !showSpeed;
@@ -366,23 +392,86 @@
       dial.title = "每小时消耗约 " + display + " 个百分点的周额度，表盘量程 0–" + Number(speedRange.toFixed(2)) + "%/h";
     } else speedRange = 0;
     put("compact-reset", resetText(quota?.reset_at));
-    put("forecast-status", status);
     byId("compact-forecast").hidden = !knownEstimate;
     put("compact-forecast", early && quota.remaining !== 0 ? "预计 " + timeText(estimate.empty_at) + " 用完"
-      : knownEstimate && !early ? "预计可撑到重置" : knownEstimate ? status : "");
+      : knownEstimate && !early ? "预计可撑到重置" : knownEstimate ? "本周额度已耗尽" : "");
+  }
+
+  function selectWindow(window) {
+    if (chartWindow === window) return;
+    chartWindow = window;
+    hoverPointer = null;
+    renderPlotHover();
+  }
+
+  function renderWindowOptions() {
+    const fiveHour = snapshot.five_hour;
+    const shortQuota = fiveHour?.quota;
+    const weeklyAvailable = quotaAvailable(snapshot.quota);
+    fiveHourToggle.checked = !!shortQuota && snapshot.show_five_hour !== false;
+    const shortVisible = fiveHourToggle.checked && quotaAvailable(shortQuota) && snapshot.now >= fiveHour.plot_start;
+    byId("five-hour-toggle").hidden = !shortQuota;
+    byId("five-hour-summary").hidden = !shortVisible;
+    chartWindows.hidden = !shortVisible || !weeklyAvailable;
+    renderRing("five-hour-ring", "five-hour-balance", "5 小时额度", shortVisible ? shortQuota : null);
+    setResetTime("five-hour-reset-time", "5 小时额度", shortQuota?.reset_at);
+    if (!shortVisible) selectWindow("weekly");
+    else if (!weeklyAvailable) selectWindow("five-hour");
+  }
+
+  function selectedTrend() {
+    return chartWindow === "five-hour" ? snapshot.five_hour : snapshot;
+  }
+
+  function renderTrend() {
+    const isShort = chartWindow === "five-hour";
+    const data = selectedTrend();
+    const { quota, estimate, history_span } = data;
+    const { available, knownEstimate, deadline, early, color } = forecastState(data);
+    const waiting = quota && !available ? "等待重置数据刷新" : !available ? "等待额度数据"
+      : history_span >= 900 ? "近期额度变化不足" : "预测需至少 15 分钟记录";
+    const status = early ? (quota.remaining === 0 ? (isShort ? "额度已耗尽" : "本周额度已耗尽") : "预计在重置前耗尽")
+      : knownEstimate ? "可撑到重置 · 预计剩 " + pct(estimate.at_reset) : waiting;
+    put("forecast-status", isShort ? "5 小时 · " + status : status);
+    risk.dataset.forecast = color;
+    trend.dataset.forecast = color;
+    trend.setAttribute("aria-label", isShort ? "5 小时额度趋势" : "周额度趋势");
+    for (const button of chartWindows.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(chartWindow === button.dataset.quotaWindow));
+    }
     byId("chart-exhaustion").hidden = deadline == null;
     if (deadline != null) {
       put("chart-exhaustion", deadline > quota.reset_at ? "推算耗尽 " + resetText(deadline) + "（假设无重置）" : "预计耗尽");
     }
-    byId("quota-trend").hidden = !available;
+    trend.hidden = !available;
     renderPlot();
   }
 
+  for (const button of chartWindows.querySelectorAll("button")) {
+    button.addEventListener("click", () => {
+      selectWindow(button.dataset.quotaWindow);
+      renderTrend();
+      resize();
+    });
+  }
+
+  fiveHourToggle.addEventListener("change", () => {
+    const visible = fiveHourToggle.checked;
+    snapshot.show_five_hour = visible;
+    bridge?.setFiveHourVisible(visible, snapshot.account_revision);
+    renderWindowOptions();
+    renderTrend();
+    resize();
+  });
+
   window.hudSetData = data => {
+    if (data.account_revision !== snapshot.account_revision) selectWindow("weekly");
     snapshot = data;
     put("sync-status", data.status || "自动更新");
     renderTokens(data);
-    renderQuota(data);
+    renderWeeklyQuota(data);
+    renderWindowOptions();
+    renderTrend();
     renderCards(data.cards);
     resize();
   };

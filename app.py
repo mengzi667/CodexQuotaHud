@@ -10,7 +10,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from usage import AccountSnapshot, QuotaHistory, read_account
+from usage import FIVE_HOUR_SECONDS, AccountSnapshot, QuotaHistory, read_account
 
 
 ROOT = Path(__file__).resolve().parent
@@ -23,6 +23,7 @@ def check_data():
     availability = {
         "account": bool(key),
         "weeklyQuota": result.get("weekly") is not None,
+        "fiveHourQuota": result.get("five_hour") is not None,
         "resetCardCount": result.get("cards", (None, None))[0] is not None,
         "officialTodayToken": bool(result.get("days") and result["days"][-1][1] is not None),
         "accountTokenDaysAvailable": sum(value is not None for _, value in result.get("days", [])),
@@ -32,10 +33,22 @@ def check_data():
     return 0 if availability["account"] and availability["weeklyQuota"] else 1
 
 
+def chart_data(history, scope, quota, estimate, now, start):
+    samples = history.samples(scope, quota)
+    return {
+        "window_seconds": history.window_seconds,
+        "plot_start": start,
+        "history_span": now - samples[0][0] if len(samples) > 1 else 0,
+        "quota": asdict(quota) if quota else None,
+        "estimate": asdict(estimate) if estimate else None,
+        "points": [(stamp, value) for stamp, value in samples if start <= stamp <= now],
+    }
+
+
 def launch(preview):
     for key in ("QTWEBENGINE_REMOTE_DEBUGGING", "QTWEBENGINE_DISABLE_SANDBOX", "QTWEBENGINE_CHROMIUM_FLAGS"):
         os.environ.pop(key, None)
-    from PySide6.QtCore import QLockFile, QObject, QPointF, QRectF, QTimer, QUrl, Qt, Slot
+    from PySide6.QtCore import QLockFile, QObject, QPointF, QRectF, QSettings, QTimer, QUrl, Qt, Slot
     from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen, QPolygonF, QRegion, QShortcut
     from PySide6.QtWebChannel import QWebChannel
     from PySide6.QtWebEngineCore import (
@@ -76,6 +89,10 @@ def launch(preview):
         @Slot()
         def closePopup(self):
             QTimer.singleShot(0, lambda: hud.toggle_popup(False))
+
+        @Slot(bool, int)
+        def setFiveHourVisible(self, visible, revision):
+            hud.set_five_hour_visible(visible, revision)
 
     class Launcher(QPushButton):
         def __init__(self):
@@ -227,7 +244,12 @@ def launch(preview):
     class Hud:
         def __init__(self):
             self.history = QuotaHistory(data_dir / "weekly-history.json")
+            self.five_hour_history = QuotaHistory(
+                data_dir / "five-hour-history.json", window_seconds=FIVE_HOUR_SECONDS, forecast_seconds=3600,
+            )
+            self.preferences = QSettings(str(data_dir / "preferences.ini"), QSettings.Format.IniFormat)
             self.account = AccountSnapshot()
+            self.account_revision = 0
             self.win = CodexWindow()
             self.locator = ComposerLocator(ROOT / "composer.ps1")
             self.jobs = ThreadPoolExecutor(max_workers=1, thread_name_prefix="quota-hud")
@@ -470,9 +492,13 @@ def launch(preview):
             if self.account_job and self.account_job.done():
                 try:
                     key, result = self.account_job.result()
+                    if key != self.account.key:
+                        self.account_revision += 1
                     self.account.update(key, result)
                     if key and result.get("weekly"):
                         self.history.record(key, result["weekly"], result["at"])
+                    if key and result.get("five_hour"):
+                        self.five_hour_history.record(key, result["five_hour"], result["at"])
                 except (OSError, RuntimeError):
                     self.account.status = "同步失败 · 显示最近数据" if self.account.key else "账号数据暂不可用"
                 self.account_job = None
@@ -480,6 +506,12 @@ def launch(preview):
                 self.account_job = self.jobs.submit(read_account, datetime.now(CHINA).date())
                 self.next_account = when + 120
             self.render()
+
+        def set_five_hour_visible(self, visible, revision):
+            if revision == self.account_revision and self.account.key and self.account.five_hour:
+                self.preferences.setValue(f"fiveHour/{self.account.key}", visible)
+                self.preferences.sync()
+                self.render()
 
         def render(self):
             # Refresh time-based chart markers without repainting on every placement check.
@@ -492,19 +524,24 @@ def launch(preview):
             today = datetime.now(CHINA).date()
             dates = [today - timedelta(days=offset) for offset in range(6, -1, -1)]
             account_days = dict(self.account.days)
-            samples = self.history.samples(self.account.key, quota)
-            plot_start = now - PLOT_LOOKBACK_SECONDS
-            points = [(stamp, value) for stamp, value in samples if plot_start <= stamp <= now]
+            five_hour = self.account.five_hour
+            five_hour_data = None
+            show_five_hour = False
+            if five_hour:
+                five_hour_estimate = self.five_hour_history.forecast(self.account.key, five_hour, now)
+                five_hour_data = chart_data(self.five_hour_history, self.account.key, five_hour, five_hour_estimate,
+                                            now, five_hour.reset_at - FIVE_HOUR_SECONDS)
+                show_five_hour = self.preferences.value(f"fiveHour/{self.account.key}", True, type=bool)
             status = self.account.status
             if not status and self.account.quota_fetched_at:
                 status = "额度更新 " + datetime.fromtimestamp(self.account.quota_fetched_at, CHINA).strftime("%H:%M")
             view_data = {
-                "now": now, "plot_start": plot_start, "status": status,
+                **chart_data(self.history, self.account.key, quota, estimate, now, now - PLOT_LOOKBACK_SECONDS),
+                "now": now, "status": status,
                 "quota_at": self.account.quota_fetched_at,
-                "history_span": now - samples[0][0] if len(samples) > 1 else 0,
-                "quota": asdict(quota) if quota else None,
-                "estimate": asdict(estimate) if estimate else None,
-                "points": points, "cards": self.account.cards,
+                "account_revision": self.account_revision,
+                "five_hour": five_hour_data, "show_five_hour": show_five_hour,
+                "cards": self.account.cards,
                 "total": self.account.total_tokens,
                 "today": account_days.get(today),
                 "days": [(day.isoformat(), account_days.get(day)) for day in dates],
