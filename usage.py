@@ -207,7 +207,7 @@ def rpc_message(request_id, method):
     if request_id is not None:
         request["id"] = request_id
     if method == "initialize":
-        request["params"] = {"clientInfo": {"name": "codex_quota_hud", "title": "Codex Quota HUD", "version": "0.1.0"}}
+        request["params"] = {"clientInfo": {"name": "codex_quota_hud", "title": "Codex Quota HUD", "version": "0.1.1"}}
     elif method == "account/read":
         request["params"] = {"refreshToken": False}
     return json.dumps(request) + "\n"

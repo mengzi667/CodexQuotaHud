@@ -8,7 +8,8 @@ echo This release requires 64-bit Windows on an x64 PC.
 goto :failed
 
 :platform_ok
-if exist ".venv\Scripts\python.exe" goto :install_dependencies
+set "HUD_VENV=%LOCALAPPDATA%\CQHud\qt6112"
+if exist "%HUD_VENV%\Scripts\python.exe" goto :install_dependencies
 
 set "HUD_PY_VERSION="
 for %%V in (3.12 3.13 3.14) do (
@@ -32,16 +33,17 @@ if not exist "%HUD_PY_EXE%" (
 )
 
 :use_installed
-"%HUD_PY_EXE%" -I -m venv ".venv" || goto :failed
+"%HUD_PY_EXE%" -I -m venv "%HUD_VENV%" || goto :failed
 goto :install_dependencies
 
 :use_launcher
-py -%HUD_PY_VERSION% -I -m venv ".venv" || goto :failed
+py -%HUD_PY_VERSION% -I -m venv "%HUD_VENV%" || goto :failed
 
 :install_dependencies
-echo Installing verified dependencies in this folder.
-".venv\Scripts\python.exe" -I -m pip --isolated --disable-pip-version-check install --index-url https://pypi.org/simple --require-hashes --only-binary=:all: -r requirements-win-x64.txt
+echo Installing verified dependencies in "%HUD_VENV%".
+"%HUD_VENV%\Scripts\python.exe" -I -m pip --isolated --disable-pip-version-check install --index-url https://pypi.org/simple --require-hashes --only-binary=:all: -r requirements-win-x64.txt
 if errorlevel 1 goto :failed
+type nul > "%HUD_VENV%\install.complete" || goto :failed
 
 if exist "composer-reader.exe" goto :done
 set "HUD_CSC=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"

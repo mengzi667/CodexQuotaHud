@@ -1,6 +1,7 @@
 # Keep generated files and local data out of the source tree.
 /*
 !/.gitignore
+!/.gitattributes
 !/README.md
 !/Install-CodexQuotaHud.cmd
 !/Start-CodexQuotaHud.cmd

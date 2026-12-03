@@ -7,7 +7,7 @@ Windows 版 Codex App 的输入框底栏小窗。可查看周额度、使用速�
 适用 Windows 10 或 11 x64，需要已安装并登录 Codex App。
 
 1. 从 [GitHub Releases](https://github.com/mengzi667/CodexQuotaHud/releases/latest) 下载 `windows-x64.zip` 安装包，解压到希望保留的目录。
-2. 双击 `Install-CodexQuotaHud.cmd`。安装器复用本机的 Python 3.12–3.14 x64，缺少合适版本时通过 WinGet 安装 Python 3.14。依赖安装在解压目录的独立环境中，并校验 SHA-256。
+2. 双击 `Install-CodexQuotaHud.cmd`。安装器复用本机的 Python 3.12–3.14 x64，缺少合适版本时通过 WinGet 安装 Python 3.14。依赖安装到 `%LOCALAPPDATA%\CQHud` 下的独立环境，并校验 SHA-256。
 3. 打开 Codex App，点击输入框底栏的用量条查看详情。系统托盘提供立即同步和退出，以后双击 `Start-CodexQuotaHud.cmd` 即可启动小窗。
 
 发布页也提供一条带安装包校验的 PowerShell 命令。手动下载时，可用 `Get-FileHash -Algorithm SHA256 -LiteralPath <ZIP 文件路径>` 对照同一版本的 `.sha256` 文件。
@@ -29,7 +29,7 @@ Windows 版 Codex App 的输入框底栏小窗。可查看周额度、使用速�
 ```powershell
 python -m unittest discover -s tests -v
 python app.py --check
-python build_release.py 0.1.0
+python build_release.py 0.1.1
 ```
 
 `--check` 只报告字段是否可用。界面测试需要 Edge 和 Playwright。打包脚本按文件清单生成 ZIP 和 SHA-256，输出在 `dist`。

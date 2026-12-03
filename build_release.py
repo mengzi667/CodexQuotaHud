@@ -37,7 +37,8 @@ def main():
         source = ROOT / name
         if source.resolve() != source or not source.is_file():
             raise SystemExit(f"Expected a regular source file: {name}")
-        sources[name] = source.read_bytes()
+        data = source.read_bytes()
+        sources[name] = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n") if source.suffix == ".cmd" else data
 
     output_dir = ROOT / "dist"
     output_dir.mkdir(exist_ok=True)
