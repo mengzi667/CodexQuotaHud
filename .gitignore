@@ -17,6 +17,10 @@
 !/requirements-win-x64.txt
 !/usage.py
 !/window_target.py
+!/docs/
+/docs/*
+!/docs/pro-preview.png
+!/docs/plus-preview.png
 !/tests/
 /tests/*
 !/tests/test_*.py

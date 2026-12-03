@@ -2,15 +2,32 @@
 
 Windows 版 Codex App 的输入框底栏小窗。可查看周额度、使用速度、预计耗尽时间、Token 用量和重置卡。
 
+## 界面示例
+
+| Pro · 周额度 | Plus · 5 小时额度 |
+| --- | --- |
+| ![Pro 深色主题，显示周额度趋势](docs/pro-preview.png) | ![Plus 浅色主题，切换到 5 小时额度趋势](docs/plus-preview.png) |
+
+截图使用示例数据。Plus 和 Pro 使用同一个安装包。
+
 ## 安装
 
-适用 Windows 10 或 11 x64，需要已安装并登录 Codex App。
+适用 Windows 10 或 11 x64。使用小窗前请安装并登录 Codex App。
 
-1. 从 [GitHub Releases](https://github.com/mengzi667/CodexQuotaHud/releases/latest) 下载 `windows-x64.zip` 安装包，解压到希望保留的目录。
-2. 双击 `Install-CodexQuotaHud.cmd`。安装器复用本机的 Python 3.12–3.14 x64，缺少合适版本时通过 WinGet 安装 Python 3.14。依赖安装到 `%LOCALAPPDATA%\CQHud` 下的独立环境，并校验 SHA-256。
-3. 打开 Codex App，点击输入框底栏的用量条查看详情。系统托盘提供立即同步和退出，以后双击 `Start-CodexQuotaHud.cmd` 即可启动小窗。
+### 交给 Codex 安装
 
-发布页也提供一条带安装包校验的 PowerShell 命令。手动下载时，可用 `Get-FileHash -Algorithm SHA256 -LiteralPath <ZIP 文件路径>` 对照同一版本的 `.sha256` 文件。
+把这句话发给 Windows 上的 Codex。
+
+> 请帮我从 GitHub 的 `mengzi667/CodexQuotaHud` 安装最新版 Windows 用量小窗。按发布页的步骤校验 SHA-256，然后安装并启动。
+
+### 自己安装
+
+- 从 [最新发布页](https://github.com/mengzi667/CodexQuotaHud/releases/latest) **复制 PowerShell 安装命令**并运行。命令会先校验安装包的 SHA-256，再解压并安装。
+- 从同一发布页下载文件名以 `windows-x64.zip` 结尾的安装包，解压后**双击 `Install-CodexQuotaHud.cmd`**。手动下载时可用 `Get-FileHash -Algorithm SHA256 -LiteralPath "安装包路径"` 对照同一版本的 `.sha256` 文件。
+
+安装器复用本机的 Python 3.12–3.14 x64。缺少合适版本时会尝试通过 WinGet 安装 Python 3.14。依赖安装到 `%LOCALAPPDATA%\CQHud` 里的独立环境，并校验 SHA-256。
+
+安装完成后，打开 Codex App，点击输入框底栏的用量条查看详情。以后可双击 `Start-CodexQuotaHud.cmd` 启动小窗。系统托盘提供立即同步和退出。
 
 ## 用量口径
 

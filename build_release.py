@@ -16,6 +16,8 @@ FILES = (
     "composer.ps1",
     "composer_locator.py",
     "composer_reader.cs",
+    "docs/plus-preview.png",
+    "docs/pro-preview.png",
     "panel.css",
     "panel.html",
     "panel.js",
