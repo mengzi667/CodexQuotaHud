@@ -1,0 +1,21 @@
+# Keep generated files and local data out of the source tree.
+/*
+!/.gitignore
+!/README.md
+!/Install-CodexQuotaHud.cmd
+!/Start-CodexQuotaHud.cmd
+!/app.py
+!/build_release.py
+!/composer.ps1
+!/composer_locator.py
+!/composer_reader.cs
+!/panel.css
+!/panel.html
+!/panel.js
+!/requirements.txt
+!/requirements-win-x64.txt
+!/usage.py
+!/window_target.py
+!/tests/
+/tests/*
+!/tests/test_*.py

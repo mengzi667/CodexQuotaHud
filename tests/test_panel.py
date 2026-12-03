@@ -1,0 +1,214 @@
+import re
+import unittest
+from pathlib import Path
+
+try:
+    from playwright.sync_api import expect, sync_playwright
+except ImportError:
+    sync_playwright = None
+
+
+EDGE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+PANEL = Path(__file__).resolve().parents[1] / "panel.html"
+
+
+@unittest.skipUnless(sync_playwright and EDGE.is_file(), "Edge and Playwright are required for panel tests")
+class PanelTests(unittest.TestCase):
+    def test_plot_hover_shows_samples_gap_endpoints_and_forecast(self):
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.launch(executable_path=str(EDGE))
+            page = browser.new_page(viewport={"width": 456, "height": 720})
+            page.goto(PANEL.as_uri() + "?layout=popup")
+            now = 1796200000
+            snapshot = {
+                "now": now, "plot_start": now - 86400,
+                "quota": {"remaining": 80, "reset_at": now + 86400},
+                "points": [[now - 23 * 3600, 84], [now - 18 * 3600, 83], [now - 300, 80]],
+                "estimate": {"basis_seconds": 3600, "rate_per_hour": 4, "empty_at": now + 72000, "at_reset": 0},
+            }
+            page.evaluate("window.hudSetData", snapshot)
+            expect(page.get_by_role("heading", name="周额度", exact=True)).to_be_visible()
+            expect(page.get_by_role("heading", name="使用速度", exact=True)).to_be_visible()
+            expect(page.locator(".cq-gauges #quota-ring #quota-balance")).to_have_text("80", timeout=1000)
+            expect(page.locator(".cq-gauges #speed-dial #forecast-rate")).to_have_text("4%/h")
+            self.assertGreaterEqual(page.locator("#speed-dial").bounding_box()["width"], 60)
+            snapshot["estimate"]["rate_per_hour"] = 0.4
+            page.evaluate("window.hudSetData", snapshot)
+            expect(page.locator("#forecast-rate")).to_have_text("0.4%/h")
+            dial = page.locator("#speed-dial")
+            self.assertIn("0–0.5%/h", dial.get_attribute("title"))
+            angle = dial.evaluate("el => parseFloat(el.style.getPropertyValue('--speed-sweep'))")
+            self.assertAlmostEqual(angle, 144)
+            plot = page.locator("#quota-plot")
+            bounds = plot.bounding_box()
+
+            def path_points(selector):
+                return [(float(x), float(y)) for x, y in re.findall(
+                    r"[ML]([\d.]+),([\d.]+)", page.locator(selector).get_attribute("d")
+                )]
+
+            def hover_at(point):
+                page.mouse.move(bounds["x"] + point[0], bounds["y"] + 2)
+
+            first, second, *_ = path_points("#plot-observed")
+            tip = page.locator("#plot-hover")
+            hover_at(first)
+            expect(tip).to_contain_text("实测")
+            expect(tip).to_contain_text("84%")
+            expect(page.locator("#plot-hover-mark")).to_be_visible()
+            guide = page.locator("#plot-hover-guide")
+            self.assertEqual(guide.get_attribute("x1"), guide.get_attribute("x2"))
+            self.assertGreater(float(guide.get_attribute("y2")), float(guide.get_attribute("y1")))
+            hover_at(tuple((a + b) / 2 for a, b in zip(first, second)))
+            expect(tip).to_contain_text("采样间隔")
+            expect(tip).to_contain_text("84%")
+            expect(tip).to_contain_text("83%")
+            first, second = path_points("#plot-forecast")
+            hover_at(tuple((a + b) / 2 for a, b in zip(first, second)))
+            expect(tip).to_contain_text("预测")
+            page.mouse.move(0, 0)
+            expect(tip).to_be_hidden()
+            browser.close()
+
+    def test_event_dates_and_times_are_on_two_axis_lines(self):
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.launch(executable_path=str(EDGE))
+            page = browser.new_page(viewport={"width": 456, "height": 720})
+            page.goto(PANEL.as_uri() + "?layout=popup")
+            now = 1796200000
+            for reset_hours, empty_hours, at_reset, caption, date, time in (
+                (144, 1, 0, "预计耗尽", "12/02", "17:26"),
+                (60, 64, 5, "推算耗尽 12/05 08:26（假设无重置）", None, None),
+                (60, 1440, 72, "推算耗尽 01/31 16:26（假设无重置）", None, None),
+            ):
+                with self.subTest(empty_hours=empty_hours):
+                    page.evaluate("window.hudSetData", {
+                        "now": now, "plot_start": now - 24 * 3600,
+                        "quota": {"remaining": 75, "reset_at": now + reset_hours * 3600},
+                        "points": [[now - hours * 3600, balance] for hours, balance in
+                                   [(30, 92), (18, 86), (12, 84), (6, 79)]],
+                        "estimate": {"empty_at": now + empty_hours * 3600, "at_reset": at_reset},
+                    })
+                    expect(page.locator(".cq-chart-events #chart-reset")).to_have_text("重置")
+                    expect(page.locator("#axis-start > span")).to_have_text(["12/01", "16:26"], timeout=1000)
+                    expect(page.locator(".cq-chart-events #chart-exhaustion")).to_have_text(caption)
+                    chart = page.locator("#quota-plot").bounding_box()
+                    reset_stamp = ["12/08", "16:26"] if reset_hours == 144 else ["12/05", "04:26"]
+                    labels = [("axis-reset", reset_stamp)]
+                    if date:
+                        labels.append(("axis-exhaustion", [date, time]))
+                    for label_id, stamp in labels:
+                        label = page.locator(".cq-xlabels #" + label_id)
+                        rows = label.locator(":scope > span")
+                        expect(rows).to_have_text(stamp)
+                        self.assertGreaterEqual(rows.first.bounding_box()["y"], chart["y"] + chart["height"])
+                        self.assertGreater(rows.last.bounding_box()["y"], rows.first.bounding_box()["y"])
+                    reset_dot = page.locator("#quota-plot circle#reset-dot")
+                    exhaustion_dot = page.locator("#quota-plot circle#exhaustion-dot")
+                    start_x = float(page.locator("#axis-start-tick").get_attribute("x1"))
+                    reset_x = float(reset_dot.get_attribute("cx"))
+                    unit = (reset_x - start_x) / (24 + reset_hours)
+                    actual = page.locator("#plot-observed").get_attribute("d")
+                    coordinates = [float(x) for x in re.findall(r"[ML]([^,]+),", actual)]
+                    self.assertEqual(len(coordinates), 4)
+                    for hour, x in zip((6, 12, 18, 24), coordinates):
+                        self.assertAlmostEqual(x, start_x + hour * unit)
+                    forecast = page.locator("#plot-forecast").get_attribute("d")
+                    endpoint = float(forecast.rsplit("L", 1)[1].split(",", 1)[0])
+                    markers = [(reset_dot, "reset")]
+                    if date:
+                        self.assertAlmostEqual(endpoint, start_x + (24 + empty_hours) * unit)
+                        markers.append((exhaustion_dot, "exhaustion"))
+                    else:
+                        self.assertAlmostEqual(endpoint, reset_x)
+                        expect(page.locator("#axis-exhaustion, #axis-exhaustion-tick, #exhaustion-dot").filter(visible=True)).to_have_count(0)
+                    for marker, name in markers:
+                        tick = page.locator("#axis-" + name + "-tick")
+                        self.assertEqual(tick.get_attribute("x1"), marker.get_attribute("cx"))
+                        self.assertEqual(tick.get_attribute("x1"), tick.get_attribute("x2"))
+                        self.assertEqual(float(tick.get_attribute("y1")), 7)
+                        self.assertEqual(float(tick.get_attribute("y2")), chart["height"] + 3)
+                        expect(tick).to_have_css("stroke-width", "1.8px")
+                        expect(tick).to_have_css("opacity", "0.52")
+                    expect(page.locator("#axis-reset-tick")).to_have_css("stroke", "rgb(26, 102, 93)")
+                    expect(page.locator("#axis-exhaustion-tick")).to_have_css("stroke", "rgb(146, 83, 15)")
+            browser.close()
+
+    def test_popup_only_renders_details(self):
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.launch(executable_path=str(EDGE))
+            page = browser.new_page(viewport={"width": 395, "height": 720})
+            page.goto(PANEL.as_uri() + "?layout=popup")
+            page.evaluate("window.hudSetAppearance", {"dark": True, "popupBackground": "#232323"})
+            page.evaluate("window.hudSetData", {"now": 1796200000, "plot_start": 1796200000 - 86400,
+                                               "quota": {"remaining": 75, "reset_at": 1796791500}})
+            expect(page.locator(".cq-titlebar")).to_be_hidden()
+            expect(page.locator("#cq-panel")).to_be_visible()
+            expect(page.locator("#axis-reset > span")).to_have_text(["12/09", "12:45"])
+            expect(page.locator("#chart-exhaustion")).to_be_hidden()
+            expect(page.locator(".cq-ylabels > span")).to_have_text(["80%", "75%", "70%"], timeout=1000)
+            self.assertEqual(page.locator("#plot-grid").get_attribute("d").count("M"), 3)
+            self.assertEqual(page.locator("#plot-grid-minor").get_attribute("d").count("M"), 4)
+            self.assertEqual(float(page.locator("#axis-start-tick").get_attribute("x1")), 6)
+            self.assertLess(page.locator(".cq-ylabels").bounding_box()["width"], 31)
+            self.assertEqual(page.locator("html").evaluate("(el)=>getComputedStyle(el).colorScheme"), "dark")
+            self.assertTrue(page.locator("#codex-quota-charts").evaluate("el => getComputedStyle(el).fontFamily")
+                            .startswith('"Microsoft YaHei"'))
+            self.assertEqual(page.locator(".cq-window").evaluate("(el)=>getComputedStyle(el).backgroundColor"),
+                             "rgb(35, 35, 35)")
+            browser.close()
+
+    def test_account_totals_and_short_forecast_render_in_details(self):
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.launch(executable_path=str(EDGE))
+            page = browser.new_page(viewport={"width": 586, "height": 720})
+            page.goto(PANEL.as_uri())
+            expect(page.locator("#today-total")).to_have_text("待同步")
+            now = 1796200000
+            snapshot = {
+                "today": 23400, "total": 240_000_000, "days": [
+                    ["2026-11-26", 0], ["2026-11-27", None], ["2026-11-28", 2300],
+                    ["2026-11-29", 9999], ["2026-11-30", 123_456_789], ["2026-12-01", 12345],
+                    ["2026-12-02", 23400],
+                ],
+                "now": now, "plot_start": now - 86400, "quota": {"remaining": 80, "reset_at": now + 6 * 86400},
+                "points": [[now - 3600, 84], [now - 300, 81]],
+                "estimate": {"basis_seconds": 3600, "empty_at": now + 72000, "at_reset": 0},
+            }
+            page.evaluate("window.hudSetData", snapshot)
+            page.locator(".cq-launcher").click()
+            expect(page.locator("#cq-panel")).to_be_visible()
+            expect(page.locator("#daily-bars .cq-bar-value")).to_have_text(
+                ["0", "—", "2300", "9999", "1.2亿", "1.2万", "2.3万"]
+            )
+            expect(page.get_by_text("1.2亿", exact=True)).to_be_visible()
+            expect(page.locator("#today-total")).to_have_text("2.3万")
+            expect(page.locator("#account-total")).to_have_text("2.4亿")
+            expect(page.locator("#day-caption")).to_have_text("12-02 · 2.3万")
+            page.locator("#daily-bars button").first.click()
+            expect(page.locator("#day-caption")).to_have_text("11-26 · 0")
+            expect(page.locator("#cq-panel")).not_to_contain_text("当前会话")
+            expect(page.locator("#forecast-key")).to_contain_text("近 1 小时")
+            expect(page.locator(".cq-ylabels > span")).to_have_text(["90%", "45%", "0%"])
+            actual = page.locator("#plot-observed").get_attribute("d")
+            self.assertEqual(actual.count("M"), 2)
+            for previous_balance in (81, 82, 80):
+                with self.subTest(previous_balance=previous_balance):
+                    snapshot["points"] = [[now - 3600, previous_balance], [now - 300, 81]]
+                    page.evaluate("window.hudSetData", snapshot)
+                    actual = page.locator("#plot-observed").get_attribute("d")
+                    self.assertEqual(actual.count("M"), 1)
+                    self.assertEqual(actual.count("L"), 2)
+                    levels = re.findall(r"[ML][^,]+,([^ML]+)", actual)
+                    self.assertEqual(levels[0] == levels[1], previous_balance == 81)
+            self.assertIn("L", page.locator("#plot-forecast").get_attribute("d"))
+            expect(page.locator(".cq-legend")).not_to_contain_text("时间轴末段压缩")
+            page.locator(".cq-launcher").click()
+            expect(page.locator("#cq-panel")).to_be_hidden()
+            self.assertLessEqual(page.locator("#codex-quota-charts").bounding_box()["height"], 28)
+            expect(page.locator(".cq-app")).to_be_hidden()
+            expect(page.locator(".cq-launcher")).not_to_contain_text("2.3万")
+            page.evaluate("window.hudSetData", {"today": None})
+            page.locator(".cq-launcher").click()
+            expect(page.locator("#today-total")).to_have_text("待同步")
+            browser.close()

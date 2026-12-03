@@ -1,0 +1,75 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from composer_locator import ComposerLocator
+from window_target import CodexWindow, app_process_path, composer_position
+
+
+class WindowTargetTests(unittest.TestCase):
+    def test_installed_composer_reader_runs_without_powershell(self):
+        with TemporaryDirectory() as directory:
+            script = Path(directory) / "composer.ps1"
+            reader = script.with_name("composer-reader.exe")
+            reader.touch()
+            with patch("composer_locator.subprocess.Popen") as spawn, patch("composer_locator.threading.Thread"):
+                self.assertTrue(ComposerLocator(script)._start())
+            self.assertEqual(spawn.call_args.args[0], [str(reader)])
+
+    def test_store_codex_path_is_recognized_but_other_chatgpt_is_not(self):
+        self.assertTrue(app_process_path(
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe",
+            r"C:\Program Files", r"C:\Users\test\AppData\Local",
+        ))
+        self.assertFalse(app_process_path(
+            r"C:\Users\test\Downloads\OpenAI.Codex_fake\app\ChatGPT.exe",
+            r"C:\Program Files", r"C:\Users\test\AppData\Local",
+        ))
+
+    def test_compact_control_uses_the_gap_between_composer_buttons(self):
+        composer = (2967, 1278, 3704, 1376)
+        row = (2980, 1340, 3690, 1368)
+        buttons = [(2975, 1340, 3074, 1368), (3479, 1340, 3696, 1368)]
+        x, y, width, height = composer_position((2560, 0, 5120, 1392), composer, row, buttons, 1, 28, False)
+        self.assertEqual((width, height), (270, 28))
+        self.assertGreater(x, 3074)
+        self.assertLess(x + width, 3479)
+        self.assertGreaterEqual(y, 1340)
+        self.assertLessEqual(y + height, 1368)
+
+    def test_composer_background_sampling_ignores_editor_pixels(self):
+        win = SimpleNamespace(
+            user=SimpleNamespace(GetDC=lambda _: 1, ReleaseDC=lambda *_: None),
+            gdi=SimpleNamespace(GetPixel=lambda _dc, _x, y: 0xFFFFFF if y < 100 else 0x434545),
+        )
+        self.assertEqual(CodexWindow.composer_color(win, (0, 40, 500, 136), (0, 100, 500, 128), 1),
+                         {"background": "#454543", "dark": True})
+
+    def test_compact_control_reserves_context_icon_space_before_it_appears(self):
+        composer = (2967, 1278, 3704, 1376)
+        row = (2980, 1340, 3690, 1368)
+        left = (2975, 1340, 3074, 1368)
+        right = (3497, 1340, 3696, 1368)
+        context = (3477, 1346, 3494, 1362)
+        for controls in ([left, right], [left, context, right]):
+            x, y, width, height = composer_position((2560, 0, 5120, 1392), composer, row, controls, 1, 25, False)
+            self.assertLessEqual(x + width, context[0] - 4)
+
+    def test_details_open_above_composer_at_negative_monitor_coordinates(self):
+        x, y, width, height = composer_position(
+            (-1600, 100, 0, 900), (-1000, 720, -180, 850),
+            (-990, 801, -190, 837), [], 1.25, 430, True,
+        )
+        self.assertLessEqual(y + round(height * 1.25), 712)
+        self.assertGreaterEqual(y, 100)
+        self.assertLess(x, 0)
+        self.assertLessEqual(x + round(width * 1.25), -180)
+
+    def test_ambiguous_or_occluded_composer_has_no_top_bar_fallback(self):
+        window = (0, 0, 700, 600)
+        self.assertIsNone(composer_position(window, (30, 300, 500, 500),
+                                           (40, 461, 400, 490), [(30, 460, 500, 492)], 1, 25, False))
+        self.assertIsNone(composer_position(window, (30, 500, 500, 800),
+                                           (40, 720, 400, 750), [], 1, 25, False))

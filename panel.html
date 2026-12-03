@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' qrc:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <link rel="stylesheet" href="panel.css">
+  <title>Codex Quota HUD</title>
+  <script defer src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script defer src="panel.js"></script>
+</head>
+<body>
+  <main id="codex-quota-charts" data-forecast="waiting">
+    <div class="cq-window">
+      <header class="cq-titlebar">
+        <span class="cq-app">Codex <span>Pro</span></span>
+        <button type="button" class="cq-launcher" aria-expanded="false" aria-controls="cq-panel">
+          <span class="cq-launcher-body">
+            <span class="cq-launcher-main">
+              <span class="cq-alert-dot" aria-hidden="true"></span>
+              <span>周额度 <strong id="compact-quota">—</strong></span>
+              <span class="cq-launcher-time" id="compact-forecast" hidden></span>
+            </span>
+            <span class="cq-folded-stat"><span>重置</span> <strong id="compact-reset">—</strong></span>
+          </span>
+          <span class="cq-chevron" aria-hidden="true"></span>
+        </button>
+      </header>
+
+      <div id="cq-panel" class="cq-panel" hidden>
+        <header class="cq-panel-heading">
+          <h2>用量与额度</h2>
+          <span class="cq-panel-actions">
+            <span class="cq-secondary" id="sync-status">读取中</span>
+            <button type="button" id="close-popup" class="cq-text-button" aria-label="关闭" title="关闭">×</button>
+          </span>
+        </header>
+
+        <section class="cq-quota" aria-labelledby="weekly-label">
+          <div class="cq-quota-heading">
+            <div class="cq-gauges">
+              <div class="cq-gauge-stat">
+                <h3 id="weekly-label">周额度</h3>
+                <div class="cq-quota-ring" id="quota-ring"><strong class="cq-balance" id="quota-balance">—</strong></div>
+              </div>
+              <div class="cq-gauge-stat" id="speed-summary" hidden>
+                <h3>使用速度</h3>
+                <div class="cq-speed-dial" id="speed-dial"><strong id="forecast-rate"><span id="speed-value"></span><small>%/h</small></strong></div>
+              </div>
+            </div>
+            <span class="cq-risk"><span class="cq-alert-dot" aria-hidden="true"></span><span id="forecast-status">等待额度数据</span></span>
+          </div>
+          <figure class="cq-trend" id="quota-trend" aria-label="周额度趋势" hidden>
+            <figcaption class="cq-chart-caption">
+              <div class="cq-legend">
+                <span><i class="cq-key cq-key-actual"></i>实际</span>
+                <span id="forecast-key"><i class="cq-key cq-key-projected"></i><span id="forecast-span"></span></span>
+              </div>
+              <div class="cq-chart-events">
+                <span id="chart-reset">重置</span>
+                <span id="chart-exhaustion" hidden></span>
+              </div>
+            </figcaption>
+            <div class="cq-plot-frame">
+              <div class="cq-ylabels"><span>100%</span><span>50%</span><span>0%</span></div>
+              <div class="cq-plot-column">
+                <svg class="cq-plot" id="quota-plot" aria-hidden="true">
+                  <defs><linearGradient id="cq-actual-gradient" x2="0" y2="1">
+                    <stop offset="0" class="cq-gradient-top"></stop><stop offset="1" class="cq-gradient-bottom"></stop>
+                  </linearGradient></defs>
+                  <path class="cq-grid" id="plot-grid" fill="none"></path>
+                  <path class="cq-grid cq-grid-minor" id="plot-grid-minor" fill="none"></path>
+                  <path class="cq-area" id="plot-area" fill="url(#cq-actual-gradient)"></path>
+                  <line class="cq-axis-tick" id="axis-start-tick"></line>
+                  <line class="cq-axis-tick cq-event-guide" id="axis-reset-tick"></line>
+                  <line class="cq-axis-tick cq-event-guide" id="axis-exhaustion-tick" hidden></line>
+                  <path class="cq-actual" id="plot-observed" fill="none"></path>
+                  <path class="cq-projection" id="plot-forecast" fill="none"></path>
+                  <circle class="cq-now" id="now-dot" r="4"></circle>
+                  <circle class="cq-reset-dot" id="reset-dot" r="3.5"></circle>
+                  <circle class="cq-exhaustion-dot" id="exhaustion-dot" r="3.5" hidden></circle>
+                  <g id="plot-hover-mark" class="cq-plot-hover-mark" hidden>
+                    <line id="plot-hover-guide"></line>
+                    <circle id="plot-hover-dot" r="3.4"></circle>
+                  </g>
+                </svg>
+                <div id="plot-hover" class="cq-plot-tooltip" hidden>
+                  <span id="plot-hover-title"></span>
+                  <strong id="plot-hover-value"></strong>
+                </div>
+                <div class="cq-xlabels">
+                  <time id="axis-start"><span></span><span></span></time>
+                  <time id="axis-reset"><span></span><span></span></time>
+                  <time id="axis-exhaustion" hidden><span></span><span></span></time>
+                </div>
+              </div>
+            </div>
+          </figure>
+        </section>
+
+        <section class="cq-tokens" aria-labelledby="token-label">
+          <div class="cq-section-heading">
+            <h3 id="token-label">Token 用量</h3>
+          </div>
+          <div class="cq-totals">
+            <div><span>账号今日</span><strong id="today-total">待同步</strong></div>
+            <div><span>账号累计</span><strong id="account-total">待同步</strong></div>
+          </div>
+          <figure id="cq-week" class="cq-token-chart" aria-label="账号最近七天的 Token 用量">
+            <figcaption class="cq-bars-caption cq-secondary" id="day-caption" aria-live="polite">待同步</figcaption>
+            <div class="cq-bars" id="daily-bars" role="group" aria-label="选择日期查看 Token 数"></div>
+          </figure>
+        </section>
+
+        <details class="cq-resets">
+          <summary>
+            <span class="cq-ticket-main">
+              <span class="cq-reset-icon" aria-hidden="true">↻</span>
+              <span class="cq-reset-info"><strong>重置卡</strong><span class="cq-secondary" id="card-expiry">读取中</span></span>
+            </span>
+            <span class="cq-ticket-stub">
+              <span class="cq-reset-count"><strong id="card-count">—</strong> 张可用</span>
+              <span class="cq-chevron" aria-hidden="true"></span>
+            </span>
+          </summary>
+          <ul id="card-list"></ul>
+        </details>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
