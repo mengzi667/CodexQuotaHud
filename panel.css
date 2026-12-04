@@ -12,18 +12,15 @@
     --cq-blue-soft: light-dark(#e7edff, #2b3c5e);
     --cq-curve: #008aff;
     --cq-reset: light-dark(#1a665d, #8bd8c7);
-    --cq-reset-soft: light-dark(#e6f3ef, #243b37);
     --cq-amber: light-dark(#92530f, #f2b86f);
-    --cq-amber-soft: light-dark(#fdf0dc, #3a2e22);
     --cq-forecast-color: var(--cq-amber);
-    --cq-forecast-surface: var(--cq-amber-soft);
     padding: 0;
     margin: 0 auto;
     color: var(--cq-ink);
     font: 14px/1.42 "Microsoft YaHei", "Microsoft YaHei UI", sans-serif;
     font-variant-numeric: tabular-nums;
   }
-  #codex-quota-charts[data-forecast="through"] { --cq-forecast-color: var(--cq-reset); --cq-forecast-surface: var(--cq-reset-soft); }
+  #codex-quota-charts[data-forecast="through"] { --cq-forecast-color: var(--cq-reset); }
   #codex-quota-charts[data-forecast="early"] .cq-after-reset { display: none; }
   #codex-quota-charts *, #codex-quota-charts *::before, #codex-quota-charts *::after { box-sizing: border-box; }
   #codex-quota-charts [hidden] { display: none !important; }
@@ -59,18 +56,40 @@
   #codex-quota-charts .cq-quota-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
   #codex-quota-charts .cq-quota-heading h3 { color: var(--cq-muted); font-size: 12px; }
   #codex-quota-charts .cq-gauges { display: flex; align-items: start; gap: 22px; }
-  #codex-quota-charts .cq-gauge-stat { display: grid; grid-template-rows: auto 55px; justify-items: center; align-items: center; gap: 4px; }
+  #codex-quota-charts .cq-gauge-stat { display: grid; grid-template-rows: auto 64px; justify-items: center; align-items: center; gap: 4px; }
   #codex-quota-charts .cq-quota-stat { grid-template-rows: auto 55px auto; white-space: nowrap; }
   #codex-quota-charts .cq-quota-reset > span { color: var(--cq-reset); }
   #codex-quota-charts .cq-quota-ring { position: relative; display: grid; place-items: center; width: 55px; height: 55px; }
-  #codex-quota-charts :is(.cq-quota-ring,.cq-speed-dial)::before { content: ""; position: absolute; inset: 0; border-radius: 50%; mask: radial-gradient(farthest-side, transparent calc(100% - 4.5px), #000 calc(100% - 4px)); }
-  #codex-quota-charts .cq-quota-ring::before { background: conic-gradient(var(--cq-reset) var(--quota-fill, 0%), var(--cq-dial-track, var(--cq-line)) 0); }
+  #codex-quota-charts .cq-quota-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #codex-quota-charts :is(.cq-meter-track,.cq-ring-fill,.cq-dial-fill) { fill: none; stroke-width: 4; stroke-linecap: round; }
+  #codex-quota-charts .cq-meter-track { stroke: var(--cq-dial-track, var(--cq-line)); }
+  #codex-quota-charts .cq-ring-fill { stroke: var(--cq-reset); }
   #codex-quota-charts .cq-balance { position: relative; font-size: 16px; line-height: 1; }
-  #codex-quota-charts .cq-speed-dial { position: relative; display: grid; align-items: end; justify-items: center; width: 64px; height: 37px; overflow: hidden; }
-  #codex-quota-charts .cq-speed-dial::before { bottom: auto; height: 64px; background: conic-gradient(from 270deg, var(--cq-forecast-color) 0 var(--speed-sweep, 0deg), var(--cq-dial-track, var(--cq-line)) 0 180deg, transparent 0); }
-  #codex-quota-charts #forecast-rate { position: relative; font-size: 15px; line-height: 1; padding-bottom: 2px; white-space: nowrap; }
+  #codex-quota-charts .cq-speed-dial { display: grid; justify-items: center; width: 98px; }
+  #codex-quota-charts .cq-speed-dial svg { display: block; width: 100%; height: auto; }
+  #codex-quota-charts .cq-dial-fill { stroke: var(--cq-forecast-color); }
+  #codex-quota-charts .cq-dial-ticks { fill: none; stroke: var(--cq-muted); stroke-width: 1; opacity: .55; }
+  #codex-quota-charts #speed-needle {
+    fill: var(--cq-forecast-color); transform-origin: 49px 43px;
+    transform: rotate(var(--speed-sweep, 0deg)); transition: transform 220ms ease-out;
+  }
+  #codex-quota-charts .cq-dial-hub { fill: var(--cq-forecast-color); }
+  @media (prefers-reduced-motion: reduce) {
+    #codex-quota-charts #speed-needle { transition: none; }
+  }
+  #codex-quota-charts #forecast-rate { font-size: 15px; line-height: 1; white-space: nowrap; }
   #codex-quota-charts #forecast-rate small { padding-inline-start: 2px; font-size: 10px; font-weight: 500; color: var(--cq-muted); }
-  #codex-quota-charts .cq-risk { display: inline-flex; align-items: center; gap: 6px; border-radius: 7px; padding: 4px 7px; color: var(--cq-forecast-color); background: var(--cq-forecast-surface); font-size: 12px; }
+  #codex-quota-charts .cq-risk {
+    display: grid; gap: 4px; min-inline-size: 114px; padding: 7px 10px;
+    border: 1px solid color-mix(in srgb, var(--cq-forecast-color) 22%, transparent);
+    border-radius: 8px; background: color-mix(in srgb, var(--cq-forecast-color) 7%, var(--cq-paper));
+    color: var(--cq-muted); font-size: 11px;
+  }
+  #codex-quota-charts .cq-risk-label { display: flex; align-items: center; gap: 5px; }
+  #codex-quota-charts .cq-risk-value { color: var(--cq-ink); font-size: 15px; font-weight: 600; line-height: 1.25; white-space: nowrap; }
+  #codex-quota-charts .cq-risk[data-forecast="waiting"] {
+    min-inline-size: 0; padding: 0; border: 0; background: transparent;
+  }
   #codex-quota-charts .cq-trend { display: grid; gap: 4px; }
   #codex-quota-charts .cq-chart-caption { display: grid; gap: 5px; margin-bottom: 2px; }
   #codex-quota-charts :is(.cq-legend,.cq-chart-events) { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11px; color: var(--cq-muted); }
@@ -81,13 +100,13 @@
   #codex-quota-charts :is(#chart-exhaustion,.cq-exhaustion-dot,#axis-exhaustion-tick) { --cq-marker: var(--cq-amber); }
   #codex-quota-charts .cq-trend[data-forecast="early"] #chart-reset { order: 1; }
   #codex-quota-charts :is(.cq-trend,.cq-risk)[data-forecast="early"] {
-    --cq-forecast-color: var(--cq-amber); --cq-forecast-surface: var(--cq-amber-soft);
+    --cq-forecast-color: var(--cq-amber);
   }
   #codex-quota-charts :is(.cq-trend,.cq-risk)[data-forecast="through"] {
-    --cq-forecast-color: var(--cq-reset); --cq-forecast-surface: var(--cq-reset-soft);
+    --cq-forecast-color: var(--cq-reset);
   }
   #codex-quota-charts :is(.cq-trend,.cq-risk)[data-forecast="waiting"] {
-    --cq-forecast-color: var(--cq-muted); --cq-forecast-surface: var(--cq-subtle);
+    --cq-forecast-color: var(--cq-muted);
   }
   #codex-quota-charts .cq-risk[data-forecast="waiting"] .cq-alert-dot { display: none; }
   #codex-quota-charts .cq-chart-windows {
@@ -267,13 +286,10 @@
   #codex-quota-charts[data-layout="popup"] .cq-quota {
     gap: 7px; padding: 7px 0 0; border-top: 1px solid var(--cq-line); border-radius: 0; background: transparent;
   }
-  #codex-quota-charts[data-layout="popup"] .cq-quota-heading { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
+  #codex-quota-charts[data-layout="popup"] .cq-quota-heading { gap: 5px 8px; }
   #codex-quota-charts[data-layout="popup"] .cq-risk {
-    min-width: 0; max-width: 100%; justify-self: end; padding: 3px 7px; border-radius: 5px; font-size: 11px;
-    background: color-mix(in srgb, var(--cq-forecast-color) 7%, var(--cq-paper));
+    max-width: 100%; margin-inline-start: auto;
   }
-  #codex-quota-charts[data-layout="popup"] #forecast-status { overflow-wrap: anywhere; }
-  #codex-quota-charts[data-layout="popup"] .cq-risk[data-forecast="waiting"] { background: var(--cq-subtle); }
   #codex-quota-charts[data-layout="popup"] .cq-trend { gap: 5px; padding: 6px 8px 3px; border: 1px solid var(--cq-line); border-radius: 8px; background: var(--cq-plot-surface); }
   #codex-quota-charts[data-layout="popup"] .cq-chart-caption { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px 14px; margin-bottom: 0; }
   #codex-quota-charts[data-layout="popup"] .cq-key-actual { width: 12px; height: 2px; border-radius: 1px; }
@@ -307,6 +323,5 @@
   }
   @media (max-width: 320px) {
     #codex-quota-charts[data-layout="popup"] .cq-panel { padding-inline: 10px; }
-    #codex-quota-charts[data-layout="popup"] .cq-risk { padding-inline: 5px; }
     #codex-quota-charts[data-layout="popup"] :is(.cq-plot,.cq-ylabels) { height: 91px; }
   }

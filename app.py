@@ -139,6 +139,7 @@ def launch(preview):
             self.warning_meter_fill = QColor("#80612f" if dark else "#efd09b")
             self.warning_ink = QColor("#f2b86f" if dark else "#92530f")
             self.reset_ink = QColor("#8bd8c7" if dark else "#1a665d")
+            self.reset_icon_ink = QColor("#a8dfd1" if dark else "#377c6e")
             self.update()
 
         def paintEvent(self, event):
@@ -191,7 +192,7 @@ def launch(preview):
                 divider_x = forecast_left - group_gap / 2
                 painter.setPen(QPen(self.border, 1))
                 painter.drawLine(QPointF(divider_x, center_y - 5), QPointF(divider_x, center_y + 5))
-                self.paint_forecast_icon(painter, forecast_left + 4, center_y, ink, warning)
+                self.paint_forecast_icon(painter, forecast_left + 4, center_y)
                 painter.setPen(ink)
                 painter.drawText(QPointF(forecast_left + icon_spacing, baseline), exhaustion)
 
@@ -204,22 +205,18 @@ def launch(preview):
             painter.end()
 
         def paint_reset_icon(self, painter, x, y):
-            painter.setPen(QPen(self.muted, 1.05, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.setPen(QPen(self.reset_icon_ink, 1.05, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             painter.drawArc(QRectF(x - 3.8, y - 3.8, 7.6, 7.6), 15 * 16, 285 * 16)
             painter.drawPolyline(QPolygonF([QPointF(x + 3.7, y - 3.7), QPointF(x + 3.7, y - 1),
                                             QPointF(x + 1.1, y - 1)]))
 
-        def paint_forecast_icon(self, painter, x, y, ink, warning):
+        def paint_forecast_icon(self, painter, x, y):
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(ink, 1.05, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            if warning:
-                painter.drawPolygon(QPolygonF([QPointF(x, y - 4.5), QPointF(x + 4.5, y + 3.6),
-                                               QPointF(x - 4.5, y + 3.6)]))
-                painter.drawLine(QPointF(x, y - 1.5), QPointF(x, y + .5))
-                painter.drawPoint(QPointF(x, y + 2))
-            else:
-                painter.drawEllipse(QPointF(x, y), 4.3, 4.3)
-                painter.drawPolyline(QPolygonF([QPointF(x - 2, y), QPointF(x - .5, y + 1.5), QPointF(x + 2, y - 1.6)]))
+            painter.setPen(QPen(self.warning_ink, 1.05, Qt.PenStyle.SolidLine,
+                                Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.drawEllipse(QPointF(x, y), 4.3, 4.3)
+            painter.drawPolyline(QPolygonF([QPointF(x, y - 2.1), QPointF(x, y),
+                                            QPointF(x + 1.8, y + 1.1)]))
 
         def show_open(self, expanded):
             self.expanded = expanded

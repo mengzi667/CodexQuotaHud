@@ -440,10 +440,12 @@
     return { available, knownEstimate, deadline, early, color: early ? "early" : knownEstimate ? "through" : "waiting" };
   }
 
-  function renderRing(ringId, balanceId, label, quota) {
+  function renderRing(ringId, fillId, balanceId, label, quota) {
     const ring = byId(ringId);
+    const remaining = quota?.remaining ?? 0;
     put(balanceId, quota ? Number(quota.remaining.toFixed(1)) : "—");
-    ring.style.setProperty("--quota-fill", (quota?.remaining ?? 0) + "%");
+    attrs(fillId, { "stroke-dasharray": remaining + " 100" });
+    byId(fillId).toggleAttribute("hidden", remaining <= 0);
     ring.title = quota ? label + " " + pct(quota.remaining) : "";
   }
 
@@ -451,7 +453,7 @@
     const { available, knownEstimate, early, color } = forecastState(snapshot);
     root.dataset.forecast = color;
     put("compact-quota", available ? pct(quota.remaining) : "—");
-    renderRing("quota-ring", "quota-balance", "周额度", available ? quota : null);
+    renderRing("quota-ring", "weekly-ring-fill", "quota-balance", "周额度", available ? quota : null);
     byId("weekly-reset").hidden = quota?.reset_at == null;
     setResetTime("weekly-reset-time", "周额度", quota?.reset_at);
     const hourly = knownEstimate ? estimate.rate_per_hour : null;
@@ -467,7 +469,10 @@
         speedRange = [1, 2, 5, 10].map(step => step * magnitude).find(limit => limit >= target);
       }
       put("speed-value", display);
-      dial.style.setProperty("--speed-sweep", (180 * hourly / speedRange) + "deg");
+      const fraction = hourly / speedRange;
+      dial.style.setProperty("--speed-sweep", (180 * fraction) + "deg");
+      attrs("speed-arc", { "stroke-dasharray": (100 * fraction) + " 100" });
+      byId("speed-arc").toggleAttribute("hidden", fraction <= 0);
       dial.title = "每小时消耗约 " + display + " 个百分点的周额度，表盘量程 0–" + Number(speedRange.toFixed(2)) + "%/h";
     } else speedRange = 0;
     put("compact-reset", resetText(quota?.reset_at));
@@ -492,7 +497,7 @@
     byId("five-hour-toggle").hidden = !shortQuota;
     byId("five-hour-summary").hidden = !shortVisible;
     chartWindows.hidden = !shortVisible || !weeklyAvailable;
-    renderRing("five-hour-ring", "five-hour-balance", "5 小时额度", shortVisible ? shortQuota : null);
+    renderRing("five-hour-ring", "five-hour-ring-fill", "five-hour-balance", "5 小时额度", shortVisible ? shortQuota : null);
     setResetTime("five-hour-reset-time", "5 小时额度", shortQuota?.reset_at);
     if (!shortVisible) selectWindow("weekly");
     else if (!weeklyAvailable) selectWindow("five-hour");
@@ -509,9 +514,19 @@
     const { available, knownEstimate, deadline, early, color } = forecastState(data);
     const waiting = quota && !available ? "等待重置数据刷新" : !available ? "等待额度数据"
       : history_span >= 900 ? "近期额度变化不足" : "预测需至少 15 分钟记录";
-    const status = early ? (quota.remaining === 0 ? (isShort ? "额度已耗尽" : "本周额度已耗尽") : "预计在重置前耗尽")
-      : knownEstimate ? "可撑到重置 · 预计剩 " + pct(estimate.at_reset) : waiting;
+    const exhausted = early && quota.remaining === 0;
+    const status = exhausted ? (isShort ? "额度已耗尽" : "本周额度已耗尽")
+      : early ? "预计耗尽" : knownEstimate ? "重置时约剩" : waiting;
     put("forecast-status", isShort ? "5 小时 · " + status : status);
+    const forecastDeadline = byId("forecast-deadline");
+    const forecastRemainder = byId("forecast-remainder");
+    forecastDeadline.hidden = !early || exhausted;
+    forecastRemainder.hidden = early || !knownEstimate;
+    if (!forecastDeadline.hidden) {
+      forecastDeadline.textContent = resetText(deadline);
+      forecastDeadline.dateTime = new Date(deadline * 1000).toISOString();
+    }
+    if (!forecastRemainder.hidden) forecastRemainder.textContent = pct(estimate.at_reset);
     risk.dataset.forecast = color;
     trend.dataset.forecast = color;
     trend.setAttribute("aria-label", isShort ? "5 小时额度趋势" : "周额度趋势");

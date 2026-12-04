@@ -154,11 +154,19 @@ class PanelTests(unittest.TestCase):
             expect(page.locator("#five-hour-balance")).to_have_text("64")
             expect(page.locator("#weekly-reset-time")).to_have_text("12/09 04:30")
             expect(page.locator("#five-hour-reset-time")).to_have_text("12/03 18:30")
-            expect(page.locator("#forecast-status")).to_have_text("可撑到重置 · 预计剩 15%")
+            expect(page.locator("#forecast-status")).to_have_text("重置时约剩")
+            expect(page.locator("#forecast-remainder")).to_have_text("15%")
+            expect(page.locator("#forecast-deadline")).to_be_hidden()
             expect(page.locator("#axis-reset > span")).to_have_text(["12/09", "04:30"])
             weekly_path = page.locator("#plot-observed").get_attribute("d")
             mode.click()
-            expect(page.locator("#forecast-status")).to_have_text("5 小时 · 预计在重置前耗尽")
+            forecast_label = page.locator("#forecast-status")
+            forecast_deadline = page.locator("#forecast-deadline")
+            expect(forecast_label).to_have_text("5 小时 · 预计耗尽")
+            expect(forecast_deadline).to_have_text("12/03 18:00")
+            self.assertGreaterEqual(forecast_deadline.bounding_box()["y"],
+                                    forecast_label.bounding_box()["y"] + forecast_label.bounding_box()["height"])
+            expect(page.locator("#forecast-remainder")).to_be_hidden()
             expect(page.locator("#axis-start > span")).to_have_text(["12/03", "13:30"])
             expect(page.locator("#axis-exhaustion > span")).to_have_text(["12/03", "18:00"])
             expect(page.locator("#axis-reset > span")).to_have_text(["12/03", "18:30"])
@@ -168,7 +176,9 @@ class PanelTests(unittest.TestCase):
             switch.uncheck()
             expect(mode).to_be_hidden()
             expect(page.locator("#five-hour-balance")).to_be_hidden()
-            expect(page.locator("#forecast-status")).to_have_text("可撑到重置 · 预计剩 15%")
+            expect(page.locator("#forecast-status")).to_have_text("重置时约剩")
+            expect(page.locator("#forecast-remainder")).to_have_text("15%")
+            expect(forecast_deadline).to_be_hidden()
             self.assertEqual(page.evaluate("window.preferenceWrites"), [[False, 1]])
             page.reload()
             page.evaluate("window.hudSetData", {**snapshot, "show_five_hour": False})
@@ -196,7 +206,7 @@ class PanelTests(unittest.TestCase):
             expect(page.get_by_role("heading", name="使用速度", exact=True)).to_be_visible()
             expect(page.locator(".cq-gauges #quota-ring #quota-balance")).to_have_text("80", timeout=1000)
             expect(page.locator(".cq-gauges #speed-dial #forecast-rate")).to_have_text("4%/h")
-            self.assertGreaterEqual(page.locator("#speed-dial").bounding_box()["width"], 60)
+            self.assertGreater(page.locator("#speed-dial").bounding_box()["width"], 64)
             snapshot["estimate"]["rate_per_hour"] = 0.4
             page.evaluate("window.hudSetData", snapshot)
             expect(page.locator("#forecast-rate")).to_have_text("0.4%/h")
@@ -233,6 +243,28 @@ class PanelTests(unittest.TestCase):
             expect(tip).to_contain_text("预测")
             page.mouse.move(0, 0)
             expect(tip).to_be_hidden()
+            browser.close()
+
+    def test_speed_needle_moves_on_the_dynamic_scale(self):
+        now = 1796200000
+        snapshot = {
+            "now": now, "plot_start": now - 86400,
+            "quota": {"remaining": 80, "reset_at": now + 86400},
+            "estimate": {"rate_per_hour": 0.4, "empty_at": now + 720000, "at_reset": 70},
+        }
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.launch(executable_path=str(EDGE))
+            page = browser.new_page(reduced_motion="reduce")
+            page.goto(PANEL.as_uri() + "?layout=popup")
+            page.evaluate("window.hudSetData", snapshot)
+            needle = page.locator("#speed-needle")
+            expect(needle).to_be_visible(timeout=1500)
+            rotation = "(needle) => new DOMMatrixReadOnly(getComputedStyle(needle).transform).a"
+            self.assertAlmostEqual(needle.evaluate(rotation), -0.809, places=3)
+            snapshot["estimate"]["rate_per_hour"] = 0.25
+            page.evaluate("window.hudSetData", snapshot)
+            self.assertAlmostEqual(needle.evaluate(rotation), 0, places=3)
+            expect(page.locator("#forecast-rate")).to_have_text("0.25%/h")
             browser.close()
 
     def test_event_dates_and_times_are_on_two_axis_lines(self):
