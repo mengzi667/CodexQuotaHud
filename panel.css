@@ -56,6 +56,7 @@
   #codex-quota-charts .cq-quota-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
   #codex-quota-charts .cq-quota-heading h3 { color: var(--cq-muted); font-size: 12px; }
   #codex-quota-charts .cq-gauges { display: flex; align-items: start; gap: 22px; }
+  #codex-quota-charts .cq-gauges:has(#five-hour-summary:not([hidden])) { gap: 16px; }
   #codex-quota-charts .cq-gauge-stat { display: grid; grid-template-rows: auto 64px; justify-items: center; align-items: center; gap: 4px; }
   #codex-quota-charts .cq-quota-stat { grid-template-rows: auto 55px auto; white-space: nowrap; }
   #codex-quota-charts .cq-quota-reset > span { color: var(--cq-reset); }
@@ -290,6 +291,7 @@
   #codex-quota-charts[data-layout="popup"] .cq-risk {
     max-width: 100%; margin-inline-start: auto;
   }
+  #codex-quota-charts[data-layout="popup"] .cq-risk:not([data-forecast="waiting"]) { margin-inline-end: 12px; }
   #codex-quota-charts[data-layout="popup"] .cq-trend { gap: 5px; padding: 6px 8px 3px; border: 1px solid var(--cq-line); border-radius: 8px; background: var(--cq-plot-surface); }
   #codex-quota-charts[data-layout="popup"] .cq-chart-caption { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px 14px; margin-bottom: 0; }
   #codex-quota-charts[data-layout="popup"] .cq-key-actual { width: 12px; height: 2px; border-radius: 1px; }
