@@ -525,6 +525,7 @@
     const shortState = forecastState(fiveHour);
 
     if (dualVisible) {
+      put("weekly-label", "周额度");
       tileWeekly.dataset.tileWarn = String(weeklyState.early);
       tileFive.dataset.tileWarn = String(shortState.early);
       renderRing("plus-weekly-ring", "plus-weekly-ring-fill", "plus-weekly-balance", "周额度", snapshot.quota);
@@ -548,13 +549,14 @@
     return chartWindow === "five-hour" && snapshot.five_hour ? snapshot.five_hour : snapshot;
   }
 
-  function renderForecastText(statusId, deadlineId, remainderId, container, labelPrefix, data, state) {
+  function renderForecastText(statusId, deadlineId, remainderId, container, labelPrefix, windowKey, data, state) {
     const { quota, estimate, history_span } = data;
     const { available, knownEstimate, deadline, early, color } = state;
     const waiting = quota && !available ? "等待重置数据刷新" : !available ? "等待额度数据"
       : history_span >= 900 ? "近期额度变化不足" : "预测需至少 15 分钟记录";
     const exhausted = early && quota.remaining === 0;
-    const baseStatus = exhausted ? (labelPrefix === "5 小时" ? "额度已耗尽" : "本周额度已耗尽")
+    const isFiveHour = windowKey === "five-hour";
+    const baseStatus = exhausted ? (isFiveHour ? "额度已耗尽" : "本周额度已耗尽")
       : early ? "预计耗尽" : knownEstimate ? "重置时约剩" : waiting;
     put(statusId, labelPrefix ? labelPrefix + " · " + baseStatus : baseStatus);
     const deadlineEl = byId(deadlineId);
@@ -571,6 +573,7 @@
 
   function renderTrend() {
     const isShort = chartWindow === "five-hour" && !!snapshot.five_hour;
+    const windowKey = isShort ? "five-hour" : "weekly";
     const data = selectedTrend();
     const state = forecastState(data);
     const { quota, estimate } = data;
@@ -582,7 +585,7 @@
       tileFive.setAttribute("aria-pressed", String(isShort));
       renderForecastText(
         "forecast-status", "forecast-deadline", "forecast-remainder",
-        plusForecastCol, isShort ? "5 小时" : "周额度", data, state,
+        plusForecastCol, isShort ? "5 小时" : "周额度", windowKey, data, state,
       );
       const plusRateEl = byId("forecast-rate");
       plusRateEl.hidden = !rateText;
@@ -590,7 +593,7 @@
     } else {
       renderForecastText(
         "pro-forecast-status", "pro-forecast-deadline", "pro-forecast-remainder",
-        proForecastCol, "", data, state,
+        proForecastCol, "", windowKey, data, state,
       );
       const proRateEl = byId("pro-rate");
       proRateEl.hidden = !rateText;

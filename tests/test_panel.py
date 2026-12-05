@@ -487,3 +487,142 @@ class PanelTests(unittest.TestCase):
             page.locator(".cq-launcher").click()
             expect(page.locator("#today-total")).to_have_text("待同步")
             browser.close()
+
+    def test_single_window_five_hour_exhausted_does_not_show_weekly_copy(self):
+        now = int(datetime.fromisoformat("2026-12-03T16:00:00+08:00").timestamp())
+        snapshot = {
+            "now": now, "plot_start": now - 86400, "account_revision": 1, "show_five_hour": True,
+            "quota": {"remaining": 20, "reset_at": now - 60},
+            "points": [[now - 3600, 25], [now - 300, 20]],
+            "five_hour": {
+                "window_seconds": 18000, "plot_start": now - 9000,
+                "quota": {"remaining": 0, "reset_at": now + 9000},
+                "estimate": {"empty_at": now, "at_reset": 0},
+                "points": [[now - 3600, 35], [now - 300, 0]],
+            },
+        }
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.launch(executable_path=str(EDGE))
+            page = browser.new_page(viewport={"width": 488, "height": 720})
+            page.goto(PANEL.as_uri() + "?layout=popup")
+            page.evaluate("window.hudSetData", snapshot)
+
+            expect(page.locator("#pro-quota-row")).to_be_visible(timeout=1500)
+            expect(page.locator("#plus-quota-row")).to_be_hidden()
+            expect(page.locator("#weekly-label")).to_have_text("5 小时额度")
+            expect(page.locator("#pro-reset-label")).to_have_text("5 小时重置")
+            expect(page.locator("#quota-balance")).to_have_text("0")
+            expect(page.locator("#pro-forecast-status")).to_have_text("额度已耗尽")
+            expect(page.locator("#pro-forecast-status")).not_to_contain_text("本周额度已耗尽")
+            expect(page.locator("#pro-forecast-deadline")).to_be_hidden()
+            expect(page.locator("#pro-forecast-remainder")).to_be_hidden()
+            expect(page.locator("#pro-forecast-col")).to_have_attribute("data-forecast", "early")
+            expect(page.locator("#quota-trend")).to_be_visible()
+            expect(page.locator("#quota-trend")).to_have_attribute("aria-label", "5 小时额度趋势")
+
+            # Weekly single-window exhaustion still reports weekly copy accurately.
+            page.evaluate("window.hudSetData", {
+                **snapshot,
+                "show_five_hour": False,
+                "quota": {"remaining": 0, "reset_at": now + 86400},
+                "estimate": {"empty_at": now, "at_reset": 0},
+            })
+            expect(page.locator("#pro-quota-row")).to_be_visible()
+            expect(page.locator("#weekly-label")).to_have_text("周额度")
+            expect(page.locator("#pro-reset-label")).to_have_text("周额度重置")
+            expect(page.locator("#pro-forecast-status")).to_have_text("本周额度已耗尽")
+
+            # Dual-window mode keeps 5-hour exhausted copy prefixed and restores section label.
+            page.evaluate("window.hudSetData", {
+                **snapshot,
+                "show_five_hour": True,
+                "quota": {"remaining": 68, "reset_at": now + 477000},
+                "estimate": {"basis_seconds": 10800, "rate_per_hour": 0.4, "empty_at": now + 612000, "at_reset": 15},
+            })
+            expect(page.locator("#plus-quota-row")).to_be_visible()
+            page.locator("#tile-five").click()
+            expect(page.locator("#forecast-status")).to_have_text("5 小时 · 额度已耗尽")
+            self.assertEqual(page.locator("#weekly-label").text_content(), "周额度")
+            browser.close()
+
+    def test_reset_cards_summary_and_chevron_stay_within_narrow_card_bounds(self):
+        now = int(datetime.fromisoformat("2026-12-03T16:00:00+08:00").timestamp())
+        base = {
+            "now": now, "plot_start": now - 86400, "account_revision": 1, "show_five_hour": True,
+            "quota": {"remaining": 68, "reset_at": now + 477000},
+            "estimate": {"basis_seconds": 10800, "rate_per_hour": 0.4, "empty_at": now + 612000, "at_reset": 15},
+            "points": [[now - 600, 69], [now - 300, 68]],
+            "five_hour": {
+                "window_seconds": 18000, "plot_start": now - 9000,
+                "quota": {"remaining": 64, "reset_at": now + 9000},
+                "estimate": {"basis_seconds": 3600, "rate_per_hour": 2.5, "empty_at": now + 90000, "at_reset": 58},
+                "points": [[now - 3600, 96], [now - 300, 67]],
+            },
+            "cards": [2, [now + 86400, now + 172800]],
+        }
+        with sync_playwright() as runtime:
+            browser = runtime.chromium.launch(executable_path=str(EDGE))
+            page = browser.new_page(viewport={"width": 456 + SHADOW_MARGIN * 2, "height": 720}, reduced_motion="reduce")
+            page.goto(PANEL.as_uri() + "?layout=popup")
+            for state_name, five_override in (
+                ("through", {}),
+                ("early", {"estimate": {"basis_seconds": 3600, "rate_per_hour": 32, "empty_at": now + 7200, "at_reset": 0}}),
+                ("exhausted", {"quota": {"remaining": 0, "reset_at": now + 9000}, "estimate": {"empty_at": now, "at_reset": 0}}),
+            ):
+                snapshot = {**base, "five_hour": {**base["five_hour"], **five_override}}
+                page.evaluate("window.hudSetData", snapshot)
+                page.locator("#tile-five").click()
+                expect(page.locator("#tile-five")).to_have_attribute("aria-pressed", "true", timeout=1500)
+                for card_width in (456, 393, 250):
+                    page.set_viewport_size({"width": card_width + SHADOW_MARGIN * 2, "height": 720})
+                    for expanded in (False, True):
+                        page.locator(".cq-resets").evaluate("(el, open) => { el.open = open; }", expanded)
+                        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                        with self.subTest(state=state_name, card_width=card_width, expanded=expanded):
+                            metrics = page.evaluate("""() => {
+                                const win = document.querySelector('.cq-window');
+                                const panel = document.querySelector('.cq-panel');
+                                const resets = document.querySelector('.cq-resets');
+                                const summary = resets.querySelector('summary');
+                                const main = summary.querySelector('.cq-ticket-main');
+                                const title = main.querySelector('strong');
+                                const stub = summary.querySelector('.cq-ticket-stub');
+                                const chevron = stub.querySelector('.cq-chevron');
+                                const box = el => {
+                                    const r = el.getBoundingClientRect();
+                                    return { left: r.left, right: r.right, width: r.width };
+                                };
+                                return {
+                                    win: box(win),
+                                    resets: box(resets),
+                                    summary: box(summary),
+                                    main: box(main),
+                                    stub: box(stub),
+                                    chevron: box(chevron),
+                                    winOverflow: win.scrollWidth - win.clientWidth,
+                                    panelOverflow: panel.scrollWidth - panel.clientWidth,
+                                    resetsOverflow: resets.scrollWidth - resets.clientWidth,
+                                    summaryOverflow: summary.scrollWidth - summary.clientWidth,
+                                    stubOverflow: stub.scrollWidth - stub.clientWidth,
+                                    titleTruncated: title.scrollWidth > title.clientWidth,
+                                };
+                            }""")
+                            self.assertAlmostEqual(metrics["win"]["width"], card_width, delta=0.5)
+                            self.assertLessEqual(metrics["winOverflow"], 0)
+                            self.assertLessEqual(metrics["panelOverflow"], 0)
+                            self.assertLessEqual(metrics["resetsOverflow"], 0)
+                            self.assertLessEqual(metrics["summaryOverflow"], 0)
+                            self.assertLessEqual(metrics["stubOverflow"], 0)
+                            self.assertFalse(metrics["titleTruncated"])
+                            card_inner_left = metrics["win"]["left"] + 1
+                            card_inner_right = metrics["win"]["right"] - 1
+                            self.assertGreaterEqual(metrics["summary"]["left"], card_inner_left)
+                            self.assertLessEqual(metrics["summary"]["right"], card_inner_right)
+                            self.assertLessEqual(metrics["summary"]["right"], metrics["resets"]["right"] + 0.01)
+                            self.assertLessEqual(metrics["main"]["right"], metrics["stub"]["left"] + 0.01)
+                            self.assertLessEqual(metrics["stub"]["right"], metrics["summary"]["right"] + 0.01)
+                            self.assertLessEqual(metrics["stub"]["right"], card_inner_right)
+                            self.assertGreaterEqual(metrics["chevron"]["left"], metrics["summary"]["left"])
+                            self.assertLessEqual(metrics["chevron"]["right"], metrics["summary"]["right"] + 0.01)
+                            self.assertLessEqual(metrics["chevron"]["right"], card_inner_right)
+            browser.close()
