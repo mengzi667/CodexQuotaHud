@@ -17,7 +17,6 @@
         <button type="button" class="cq-launcher" aria-expanded="false" aria-controls="cq-panel">
           <span class="cq-launcher-body">
             <span class="cq-launcher-main">
-              <span class="cq-alert-dot" aria-hidden="true"></span>
               <span>周额度 <strong id="compact-quota">—</strong></span>
               <span class="cq-launcher-time" id="compact-forecast" hidden></span>
             </span>
@@ -31,77 +30,99 @@
         <header class="cq-panel-heading">
           <h2>用量与额度</h2>
           <span class="cq-panel-actions">
-            <label class="cq-five-hour-toggle cq-secondary" id="five-hour-toggle" hidden>
-              <input type="checkbox" id="show-five-hour" role="switch" aria-label="显示 5 小时额度" aria-controls="five-hour-summary chart-windows">
-              5 小时额度
+            <label class="cq-five-hour-toggle" id="five-hour-toggle" hidden>
+              <input type="checkbox" id="show-five-hour" role="switch" aria-label="显示 5 小时额度" aria-controls="plus-quota-row">
+              <span>5 小时</span>
             </label>
-            <span class="cq-secondary" id="sync-status">读取中</span>
-            <button type="button" id="close-popup" class="cq-text-button" aria-label="收起" title="收起"><span class="cq-chevron" aria-hidden="true"></span></button>
+            <span class="cq-sync-status" id="sync-status">读取中</span>
+            <button type="button" id="close-popup" class="cq-close-btn" aria-label="收起" title="收起"><span class="cq-chevron" aria-hidden="true"></span></button>
           </span>
         </header>
 
         <section class="cq-quota" aria-labelledby="weekly-label">
-          <div class="cq-quota-heading">
-            <div class="cq-gauges">
-              <div class="cq-gauge-stat cq-quota-stat">
-                <h3 id="weekly-label">周额度</h3>
-                <div class="cq-quota-ring" id="quota-ring">
-                  <svg viewBox="0 0 55 55" aria-hidden="true">
-                    <circle class="cq-meter-track" cx="27.5" cy="27.5" r="25.25"/>
-                    <circle id="weekly-ring-fill" class="cq-ring-fill" cx="27.5" cy="27.5" r="25.25"
-                            pathLength="100" transform="rotate(-90 27.5 27.5)" hidden/>
-                  </svg>
-                  <strong class="cq-balance" id="quota-balance">—</strong>
-                </div>
-                <span class="cq-quota-reset cq-secondary" id="weekly-reset" hidden><span aria-hidden="true">↻</span> <time id="weekly-reset-time"></time></span>
+          <!-- Single-Ring Pro Row (and single-window fallback when 5h is hidden or unavailable) -->
+          <div class="cq-quota-row" id="pro-quota-row">
+            <div class="cq-pro-left" id="pro-left-wrap" data-tile-warn="false">
+              <div class="cq-quota-ring cq-ring-lg" id="quota-ring">
+                <svg viewBox="0 0 44 44" aria-hidden="true">
+                  <circle class="cq-meter-track" cx="22" cy="22" r="19.2"/>
+                  <circle id="weekly-ring-fill" class="cq-ring-fill" cx="22" cy="22" r="19.2"
+                          pathLength="100" transform="rotate(-90 22 22)" hidden/>
+                </svg>
+                <strong class="cq-balance" id="quota-balance">—</strong>
               </div>
-              <div class="cq-gauge-stat cq-quota-stat" id="five-hour-summary" hidden>
-                <h3>5 小时额度</h3>
-                <div class="cq-quota-ring" id="five-hour-ring">
-                  <svg viewBox="0 0 55 55" aria-hidden="true">
-                    <circle class="cq-meter-track" cx="27.5" cy="27.5" r="25.25"/>
-                    <circle id="five-hour-ring-fill" class="cq-ring-fill" cx="27.5" cy="27.5" r="25.25"
-                            pathLength="100" transform="rotate(-90 27.5 27.5)" hidden/>
-                  </svg>
-                  <strong class="cq-balance" id="five-hour-balance">—</strong>
-                </div>
-                <span class="cq-quota-reset cq-secondary"><span aria-hidden="true">↻</span> <time id="five-hour-reset-time"></time></span>
-              </div>
-              <div class="cq-gauge-stat" id="speed-summary" hidden>
-                <h3>使用速度</h3>
-                <div class="cq-speed-dial" id="speed-dial">
-                  <svg viewBox="0 0 98 49" aria-hidden="true">
-                    <path class="cq-meter-track" d="M11 43 A38 38 0 0 1 87 43"/>
-                    <path class="cq-dial-fill" id="speed-arc" d="M11 43 A38 38 0 0 1 87 43" pathLength="100" hidden/>
-                    <path class="cq-dial-ticks" d="M17 43h4 M26.4 20.4l2.8 2.8 M49 11v4 M71.6 20.4l-2.8 2.8 M81 43h-4"/>
-                    <path id="speed-needle" d="M21 43 L49 41 L49 45 Z"/>
-                    <circle class="cq-dial-hub" cx="49" cy="43" r="3"/>
-                  </svg>
-                  <strong id="forecast-rate"><span id="speed-value"></span><small>%/h</small></strong>
-                </div>
+              <div class="cq-tile-meta">
+                <span class="cq-tile-name" id="weekly-label">周额度</span>
+                <span class="cq-tile-sub" id="pro-rate" hidden></span>
               </div>
             </div>
-            <div class="cq-risk" data-forecast="waiting">
-              <span class="cq-risk-label">
-                <span class="cq-alert-dot" aria-hidden="true"></span><span id="forecast-status">等待额度数据</span>
-              </span>
-              <time class="cq-risk-value" id="forecast-deadline" hidden></time>
-              <strong class="cq-risk-value" id="forecast-remainder" hidden></strong>
+
+            <div class="cq-right-metrics">
+              <div class="cq-metric-col" id="pro-reset-col">
+                <span class="cq-metric-label" id="pro-reset-label">周额度重置</span>
+                <time class="cq-metric-value" id="weekly-reset-time">—</time>
+              </div>
+              <div class="cq-metric-col cq-risk" id="pro-forecast-col" data-forecast="waiting">
+                <span class="cq-metric-label" id="pro-forecast-status">等待额度数据</span>
+                <time class="cq-metric-value cq-metric-forecast" id="pro-forecast-deadline" hidden></time>
+                <strong class="cq-metric-value cq-metric-forecast" id="pro-forecast-remainder" hidden></strong>
+              </div>
             </div>
           </div>
-          <figure class="cq-trend" id="quota-trend" aria-label="周额度趋势" hidden>
+
+          <!-- Dual-Ring Plus Row (only shown when both weekly and 5h are active & toggled on) -->
+          <div class="cq-quota-row" id="plus-quota-row" hidden>
+            <div class="cq-quota-tiles" role="group" aria-label="切换额度窗口">
+              <button type="button" class="cq-quota-tile" id="tile-weekly" data-quota-window="weekly" aria-pressed="true" aria-controls="quota-plot" data-tile-warn="false">
+                <span class="cq-quota-ring" id="plus-weekly-ring">
+                  <svg viewBox="0 0 44 44" aria-hidden="true">
+                    <circle class="cq-meter-track" cx="22" cy="22" r="19.2"/>
+                    <circle id="plus-weekly-ring-fill" class="cq-ring-fill" cx="22" cy="22" r="19.2"
+                            pathLength="100" transform="rotate(-90 22 22)" hidden/>
+                  </svg>
+                  <strong class="cq-balance" id="plus-weekly-balance">—</strong>
+                </span>
+                <span class="cq-tile-meta">
+                  <span class="cq-tile-name">周额度</span>
+                  <time class="cq-tile-sub" id="plus-weekly-reset">—</time>
+                </span>
+              </button>
+
+              <button type="button" class="cq-quota-tile" id="tile-five" data-quota-window="five-hour" aria-pressed="false" aria-controls="quota-plot" data-tile-warn="false">
+                <span class="cq-quota-ring" id="five-hour-ring">
+                  <svg viewBox="0 0 44 44" aria-hidden="true">
+                    <circle class="cq-meter-track" cx="22" cy="22" r="19.2"/>
+                    <circle id="five-hour-ring-fill" class="cq-ring-fill" cx="22" cy="22" r="19.2"
+                            pathLength="100" transform="rotate(-90 22 22)" hidden/>
+                  </svg>
+                  <strong class="cq-balance" id="five-hour-balance">—</strong>
+                </span>
+                <span class="cq-tile-meta">
+                  <span class="cq-tile-name">5 小时</span>
+                  <time class="cq-tile-sub" id="five-hour-reset-time">—</time>
+                </span>
+              </button>
+            </div>
+
+            <div class="cq-right-metrics">
+              <div class="cq-metric-col cq-risk" id="plus-forecast-col" data-forecast="waiting">
+                <span class="cq-metric-label" id="forecast-status">等待额度数据</span>
+                <time class="cq-metric-value cq-metric-hero cq-metric-forecast" id="forecast-deadline" hidden></time>
+                <strong class="cq-metric-value cq-metric-hero cq-metric-forecast" id="forecast-remainder" hidden></strong>
+                <span class="cq-metric-sub" id="forecast-rate" hidden></span>
+              </div>
+            </div>
+          </div>
+
+          <figure class="cq-trend" id="quota-trend" aria-label="周额度趋势" data-forecast="waiting" hidden>
             <figcaption class="cq-chart-caption">
               <div class="cq-legend">
                 <span><i class="cq-key cq-key-actual"></i>实际</span>
                 <span id="forecast-key"><i class="cq-key cq-key-projected"></i><span id="forecast-span"></span></span>
               </div>
               <div class="cq-chart-events">
-                <span id="chart-reset">重置</span>
-                <span id="chart-exhaustion" hidden></span>
-              </div>
-              <div class="cq-chart-windows" id="chart-windows" role="group" aria-label="切换趋势图" hidden>
-                <button type="button" data-quota-window="weekly" aria-pressed="true" aria-controls="quota-plot">周额度</button>
-                <button type="button" data-quota-window="five-hour" aria-pressed="false" aria-controls="quota-plot">5 小时</button>
+                <span id="chart-exhaustion" hidden><i class="cq-key-dot cq-key-dot-warn"></i>预计耗尽</span>
+                <span id="chart-reset"><i class="cq-key-dot"></i>重置</span>
               </div>
             </figcaption>
             <div class="cq-plot-frame">
@@ -112,16 +133,16 @@
                     <stop offset="0" class="cq-gradient-top"></stop><stop offset="1" class="cq-gradient-bottom"></stop>
                   </linearGradient></defs>
                   <path class="cq-grid" id="plot-grid" fill="none"></path>
-                  <path class="cq-grid cq-grid-minor" id="plot-grid-minor" fill="none"></path>
-                  <path class="cq-area" id="plot-area" fill="url(#cq-actual-gradient)"></path>
                   <line class="cq-axis-tick" id="axis-start-tick"></line>
+                  <line class="cq-axis-tick cq-event-guide cq-guide-warn" id="axis-exhaustion-tick" hidden></line>
                   <line class="cq-axis-tick cq-event-guide" id="axis-reset-tick"></line>
-                  <line class="cq-axis-tick cq-event-guide" id="axis-exhaustion-tick" hidden></line>
+                  <path class="cq-area" id="plot-area" fill="url(#cq-actual-gradient)"></path>
                   <path class="cq-actual" id="plot-observed" fill="none"></path>
                   <path class="cq-projection" id="plot-forecast" fill="none"></path>
-                  <circle class="cq-now" id="now-dot" r="4"></circle>
-                  <circle class="cq-reset-dot" id="reset-dot" r="3.5"></circle>
-                  <circle class="cq-exhaustion-dot" id="exhaustion-dot" r="3.5" hidden></circle>
+                  <circle class="cq-now-halo" id="now-halo" r="7.5"></circle>
+                  <circle class="cq-now" id="now-dot" r="3.4"></circle>
+                  <circle class="cq-reset-dot" id="reset-dot" r="3"></circle>
+                  <circle class="cq-exhaustion-dot" id="exhaustion-dot" r="3" hidden></circle>
                   <g id="plot-hover-mark" class="cq-plot-hover-mark" hidden>
                     <line id="plot-hover-guide"></line>
                     <circle id="plot-hover-dot" r="3.4"></circle>
@@ -133,8 +154,8 @@
                 </div>
                 <div class="cq-xlabels">
                   <time id="axis-start"><span></span><span></span></time>
+                  <time id="axis-exhaustion" class="cq-x-warn" hidden><span></span><span></span></time>
                   <time id="axis-reset"><span></span><span></span></time>
-                  <time id="axis-exhaustion" hidden><span></span><span></span></time>
                 </div>
               </div>
             </div>
@@ -144,13 +165,13 @@
         <section class="cq-tokens" aria-labelledby="token-label">
           <div class="cq-section-heading">
             <h3 id="token-label">Token 用量</h3>
+            <span class="cq-bars-caption" id="day-caption" aria-live="polite" hidden></span>
           </div>
           <div class="cq-totals">
             <div><span>账号今日</span><strong id="today-total">待同步</strong></div>
             <div><span>账号累计</span><strong id="account-total">待同步</strong></div>
           </div>
           <figure id="cq-week" class="cq-token-chart" aria-label="账号最近七天的 Token 用量">
-            <figcaption class="cq-bars-caption cq-secondary" id="day-caption" aria-live="polite">待同步</figcaption>
             <div class="cq-bars" id="daily-bars" role="group" aria-label="选择日期查看 Token 数"></div>
           </figure>
         </section>
@@ -158,8 +179,8 @@
         <details class="cq-resets">
           <summary>
             <span class="cq-ticket-main">
-              <span class="cq-reset-icon" aria-hidden="true">↻</span>
-              <span class="cq-reset-info"><strong>重置卡</strong><span class="cq-secondary" id="card-expiry">读取中</span></span>
+              <strong>重置卡</strong>
+              <span class="cq-secondary" id="card-expiry">读取中</span>
             </span>
             <span class="cq-ticket-stub">
               <span class="cq-reset-count"><strong id="card-count">—</strong> 张可用</span>

@@ -15,14 +15,22 @@
   root.dataset.layout = layout;
   if (layout === "popup") panel.hidden = false;
   if (slidingPopup) document.documentElement.dataset.popupSlide = "";
+
   const plot = byId("quota-plot");
   const yLabels = root.querySelectorAll(".cq-ylabels > span");
   const plotHover = byId("plot-hover");
   const hoverMark = byId("plot-hover-mark");
   const trend = byId("quota-trend");
-  const risk = root.querySelector(".cq-risk");
+  const proRow = byId("pro-quota-row");
+  const proLeftWrap = byId("pro-left-wrap");
+  const proForecastCol = byId("pro-forecast-col");
+  const plusRow = byId("plus-quota-row");
+  const plusForecastCol = byId("plus-forecast-col");
+  const tileWeekly = byId("tile-weekly");
+  const tileFive = byId("tile-five");
   const fiveHourToggle = byId("show-five-hour");
-  const chartWindows = byId("chart-windows");
+  const dayCaption = byId("day-caption");
+
   const zone = "Asia/Shanghai";
   const hourStamp = new Intl.DateTimeFormat("zh-CN", {
     timeZone: zone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -36,6 +44,7 @@
     notation: "compact", maximumFractionDigits: 1, maximumSignificantDigits: 4,
     roundingPriority: "lessPrecision", useGrouping: false,
   });
+
   let snapshot = {};
   let activeDate = null;
   let bridge = null;
@@ -47,8 +56,8 @@
   let popupRevision = 0;
   let plotGeometry = null;
   let hoverPointer = null;
-  let speedRange = 0;
   let chartWindow = "weekly";
+  let dualVisible = false;
   const weekSeconds = 7 * 24 * 3600;
   const samplingGap = 15 * 60;
 
@@ -62,6 +71,12 @@
 
   function resetText(reset) {
     return reset == null ? "—" : cardStamp.format(reset * 1000);
+  }
+
+  function formatRate(estimate) {
+    const hourly = estimate?.rate_per_hour;
+    if (!Number.isFinite(hourly)) return null;
+    return "速率 " + Number(hourly.toFixed(hourly < 1 ? 2 : 1)) + "%/h";
   }
 
   function setResetTime(id, label, reset) {
@@ -169,6 +184,19 @@
       launcher.focus();
     }
   });
+
+  function updateDayCaption(days) {
+    const latest = days.at(-1);
+    const selected = days.find(([day]) => day === activeDate) ?? latest;
+    if (selected && latest && selected[0] !== latest[0]) {
+      dayCaption.hidden = false;
+      dayCaption.textContent = selected[0].slice(5) + " · " + format(selected[1]);
+    } else {
+      dayCaption.hidden = true;
+      dayCaption.textContent = "";
+    }
+  }
+
   function renderDays(days) {
     const encoded = JSON.stringify(days);
     if (encoded === accountDays) return;
@@ -178,7 +206,7 @@
     const maximum = Math.max(1, ...days.map(([, value]) => value ?? 0));
     const selected = days.find(([day]) => day === activeDate) ?? days.at(-1);
     if (selected) activeDate = selected[0];
-    put("day-caption", selected ? selected[0].slice(5) + " · " + format(selected[1]) : "待同步");
+    updateDayCaption(days);
     for (const [day, value] of days) {
       const button = document.createElement("button");
       button.type = "button";
@@ -187,7 +215,7 @@
       button.title = exactCount;
       button.setAttribute("aria-pressed", String(day === activeDate));
       button.classList.toggle("cq-missing", value == null);
-      button.style.setProperty("--bar", value == null ? .10 : Math.max(.03, value / maximum));
+      button.style.setProperty("--bar", value == null ? .10 : Math.max(.06, value / maximum));
       const track = document.createElement("span");
       track.className = "cq-bar-track";
       const amount = document.createElement("span");
@@ -202,7 +230,7 @@
       button.addEventListener("click", () => {
         activeDate = day;
         for (const sibling of container.children) sibling.setAttribute("aria-pressed", String(sibling === button));
-        put("day-caption", day.slice(5) + " · " + format(value));
+        updateDayCaption(days);
       });
       container.append(button);
     }
@@ -222,8 +250,8 @@
     if (encoded === cardSnapshot) return;
     cardSnapshot = encoded;
     put("card-count", count ?? "—");
-    put("card-expiry", deadlines?.length ? "最早到期 · " + cardStamp.format(deadlines[0] * 1000)
-      : count === 0 ? "暂无可用重置卡" : count == null ? "等待同步" : "到期时间待同步");
+    put("card-expiry", deadlines?.length ? "· 最早 " + cardStamp.format(deadlines[0] * 1000) + " 到期"
+      : count === 0 ? "· 暂无可用重置卡" : count == null ? "· 等待同步" : "· 到期时间待同步");
     cardList.replaceChildren();
     for (const deadline of deadlines ?? []) {
       const item = document.createElement("li");
@@ -289,8 +317,14 @@
     plotHover.dataset.kind = kind;
     hoverMark.dataset.kind = kind;
     if (forecast) {
-      put("plot-hover-title", "预测 · " + resetText(from.stamp + fraction * (to.stamp - from.stamp)));
-      put("plot-hover-value", pct(from.balance + fraction * (to.balance - from.balance)));
+      const hoverStamp = from.stamp + fraction * (to.stamp - from.stamp);
+      const hoverBalance = pct(from.balance + fraction * (to.balance - from.balance));
+      const { quota, estimate } = selectedTrend();
+      const emptyAt = estimate?.empty_at;
+      const hypothetical = Number.isFinite(emptyAt) && quota && emptyAt > quota.reset_at
+        ? "\n无重置推算 " + resetText(emptyAt) + " 耗尽" : "";
+      put("plot-hover-title", "预测 · " + resetText(hoverStamp));
+      put("plot-hover-value", hoverBalance + hypothetical);
     } else if (gap) {
       put("plot-hover-title", "采样间隔");
       put("plot-hover-value", `${resetText(from.stamp)} · ${pct(from.balance)}\n${resetText(to.stamp)} · ${pct(to.balance)}`);
@@ -299,7 +333,7 @@
       put("plot-hover-title", (sample.latest ? "最近额度" : "实测") + (timestamp == null ? "" : " · " + resetText(timestamp)));
       put("plot-hover-value", pct(sample.balance));
     }
-    attrs("plot-hover-guide", { x1: anchor.x, x2: anchor.x, y1: 7, y2: plotGeometry.height - 7 });
+    attrs("plot-hover-guide", { x1: anchor.x, x2: anchor.x, y1: 6, y2: plotGeometry.height - 6 });
     attrs("plot-hover-dot", { cx: anchor.x, cy: anchor.y });
     const left = anchor.x + 12 + plotHover.offsetWidth <= plotGeometry.width ? anchor.x + 12 : anchor.x - 12 - plotHover.offsetWidth;
     plotHover.style.left = Math.max(0, left) + "px";
@@ -320,15 +354,16 @@
     for (const [id, stamp, x] of points) {
       const label = byId(id);
       const tick = byId(id + "-tick");
-      label.hidden = stamp == null;
-      tick.toggleAttribute("hidden", label.hidden);
-      if (label.hidden) continue;
+      const hidden = stamp == null;
+      label.hidden = hidden;
+      tick.toggleAttribute("hidden", hidden);
+      if (hidden) continue;
       label.dateTime = new Date(stamp * 1000).toISOString();
       label.firstElementChild.textContent = dateText(stamp);
       label.lastElementChild.textContent = clock.format(stamp * 1000);
       const size = label.getBoundingClientRect().width;
       const left = Math.max(0, Math.min(x - size / 2, width - size));
-      attrs(id + "-tick", { x1: x, x2: x, y1: id === "axis-start" ? height - 2 : plotTop, y2: height + 3 });
+      attrs(id + "-tick", { x1: x, x2: x, y1: id === "axis-start" ? height - 6 : plotTop, y2: height - 2 });
       labels.push({ label, x, size, left });
     }
     labels.sort((a, b) => a.x - b.x);
@@ -371,14 +406,13 @@
     const upper = Math.min(100, Math.ceil((Math.max(...balances) + 3) / 10) * 10);
     const tickStep = (upper - lower) / (yLabels.length - 1);
     const ticks = Array.from(yLabels, (_, index) => upper - index * tickStep);
-    const minorTicks = ticks.slice(0, -1).flatMap(value => [value - tickStep / 3, value - 2 * tickStep / 3]);
     ticks.forEach((value, index) => { yLabels[index].textContent = pct(value); });
     const width = plot.clientWidth;
     const leftInset = 6;
     const rightInset = 18;
     const pixelsPerSecond = (width - leftInset - rightInset) / (reset - start);
     const x = stamp => leftInset + (stamp - start) * pixelsPerSecond;
-    const y = value => 7 + (upper - value) / (upper - lower) * (height - 14);
+    const y = value => 6 + (upper - value) / (upper - lower) * (height - 12);
     const point = ([stamp, value]) => x(stamp) + "," + y(value);
     const balanceTolerance = 1 + 100 * Number.EPSILON;
     const segments = [];
@@ -398,20 +432,24 @@
     const trace = segment => "M" + segment.map(point).join("L");
     const gridPath = values => values.map(value => "M" + x(start) + "," + y(value) + "H" + x(reset)).join("");
     attrs("plot-grid", { d: gridPath(ticks) });
-    attrs("plot-grid-minor", { d: gridPath(minorTicks) });
     attrs("plot-observed", { d: segments.map(segment => trace(segment) + (segment.length === 1 ? "h0" : "")).join("") });
     attrs("plot-area", { d: segments.filter(segment => segment.length > 1).map(segment =>
       trace(segment) + "L" + x(segment.at(-1)[0]) + "," + y(lower) + "H" + x(segment[0][0]) + "Z").join("") });
+    attrs("now-halo", { cx: x(current), cy: y(quota.remaining) });
     attrs("now-dot", { cx: x(current), cy: y(quota.remaining) });
     attrs("plot-forecast", { d: estimate ? "M" + point([current, quota.remaining]) + "L" + point([endpoint, boundary]) : "" });
-    attrs("reset-dot", { cx: x(reset), cy: estimate ? y(boundary) : height - 4 });
+    attrs("reset-dot", {
+      cx: x(reset),
+      cy: estimate ? y(boundary) : height - 6,
+      r: early ? 2.4 : 3,
+    });
     byId("exhaustion-dot").toggleAttribute("hidden", !inRange);
-    if (inRange) attrs("exhaustion-dot", { cx: x(empty), cy: y(0), r: empty === reset ? 2 : 3.5 });
+    if (inRange) attrs("exhaustion-dot", { cx: x(empty), cy: y(0), r: empty === reset ? 2 : 3 });
     byId("forecast-key").hidden = !estimate;
     if (estimate?.basis_seconds) {
       const span = estimate.basis_seconds < 3600 ? Math.round(estimate.basis_seconds / 60) + " 分钟"
         : Math.round(estimate.basis_seconds / 360) / 10 + " 小时";
-      put("forecast-span", "按近 " + span + "估算");
+      put("forecast-span", "近 " + span + "估算");
     } else {
       put("forecast-span", "预计");
     }
@@ -432,7 +470,9 @@
     return quota != null && snapshot.now < quota.reset_at;
   }
 
-  function forecastState({ quota, estimate }) {
+  function forecastState(data) {
+    const quota = data?.quota;
+    const estimate = data?.estimate;
     const available = quotaAvailable(quota);
     const knownEstimate = available ? estimate : null;
     const deadline = knownEstimate && Number.isFinite(estimate.empty_at) ? estimate.empty_at : null;
@@ -443,47 +483,25 @@
   function renderRing(ringId, fillId, balanceId, label, quota) {
     const ring = byId(ringId);
     const remaining = quota?.remaining ?? 0;
-    put(balanceId, quota ? Number(quota.remaining.toFixed(1)) : "—");
+    put(balanceId, quota ? String(Number(quota.remaining.toFixed(1))) : "—");
     attrs(fillId, { "stroke-dasharray": remaining + " 100" });
     byId(fillId).toggleAttribute("hidden", remaining <= 0);
     ring.title = quota ? label + " " + pct(quota.remaining) : "";
   }
 
-  function renderWeeklyQuota({ quota, estimate }) {
+  function renderCompactLauncher({ quota, estimate }) {
     const { available, knownEstimate, early, color } = forecastState(snapshot);
     root.dataset.forecast = color;
     put("compact-quota", available ? pct(quota.remaining) : "—");
-    renderRing("quota-ring", "weekly-ring-fill", "quota-balance", "周额度", available ? quota : null);
-    byId("weekly-reset").hidden = quota?.reset_at == null;
-    setResetTime("weekly-reset-time", "周额度", quota?.reset_at);
-    const hourly = knownEstimate ? estimate.rate_per_hour : null;
-    const showSpeed = Number.isFinite(hourly);
-    byId("speed-summary").hidden = !showSpeed;
-    if (showSpeed) {
-      const display = Number(hourly.toFixed(hourly < 1 ? 2 : 1));
-      const dial = byId("speed-dial");
-      // Keep the current scale through small fluctuations around a range boundary.
-      if (!speedRange || hourly > speedRange || hourly < speedRange * .3) {
-        const target = Math.max(.02, hourly * 1.1);
-        const magnitude = 10 ** Math.floor(Math.log10(target));
-        speedRange = [1, 2, 5, 10].map(step => step * magnitude).find(limit => limit >= target);
-      }
-      put("speed-value", display);
-      const fraction = hourly / speedRange;
-      dial.style.setProperty("--speed-sweep", (180 * fraction) + "deg");
-      attrs("speed-arc", { "stroke-dasharray": (100 * fraction) + " 100" });
-      byId("speed-arc").toggleAttribute("hidden", fraction <= 0);
-      dial.title = "每小时消耗约 " + display + " 个百分点的周额度，表盘量程 0–" + Number(speedRange.toFixed(2)) + "%/h";
-    } else speedRange = 0;
     put("compact-reset", resetText(quota?.reset_at));
     byId("compact-forecast").hidden = !knownEstimate;
     put("compact-forecast", early && quota.remaining !== 0 ? "预计 " + timeText(estimate.empty_at) + " 用完"
       : knownEstimate && !early ? "预计可撑到重置" : knownEstimate ? "本周额度已耗尽" : "");
   }
 
-  function selectWindow(window) {
-    if (chartWindow === window) return;
-    chartWindow = window;
+  function selectWindow(windowName) {
+    if (chartWindow === windowName) return;
+    chartWindow = windowName;
     hoverPointer = null;
     renderPlotHover();
   }
@@ -494,56 +512,111 @@
     const weeklyAvailable = quotaAvailable(snapshot.quota);
     fiveHourToggle.checked = !!shortQuota && snapshot.show_five_hour !== false;
     const shortVisible = fiveHourToggle.checked && quotaAvailable(shortQuota) && snapshot.now >= fiveHour.plot_start;
+    dualVisible = shortVisible && weeklyAvailable;
+
     byId("five-hour-toggle").hidden = !shortQuota;
-    byId("five-hour-summary").hidden = !shortVisible;
-    chartWindows.hidden = !shortVisible || !weeklyAvailable;
-    renderRing("five-hour-ring", "five-hour-ring-fill", "five-hour-balance", "5 小时额度", shortVisible ? shortQuota : null);
-    setResetTime("five-hour-reset-time", "5 小时额度", shortQuota?.reset_at);
+    proRow.hidden = dualVisible;
+    plusRow.hidden = !dualVisible;
+
     if (!shortVisible) selectWindow("weekly");
     else if (!weeklyAvailable) selectWindow("five-hour");
+
+    const weeklyState = forecastState(snapshot);
+    const shortState = forecastState(fiveHour);
+
+    if (dualVisible) {
+      tileWeekly.dataset.tileWarn = String(weeklyState.early);
+      tileFive.dataset.tileWarn = String(shortState.early);
+      renderRing("plus-weekly-ring", "plus-weekly-ring-fill", "plus-weekly-balance", "周额度", snapshot.quota);
+      setResetTime("plus-weekly-reset", "周额度", snapshot.quota?.reset_at);
+      renderRing("five-hour-ring", "five-hour-ring-fill", "five-hour-balance", "5 小时额度", shortQuota);
+      setResetTime("five-hour-reset-time", "5 小时额度", shortQuota?.reset_at);
+    } else {
+      const singleData = shortVisible && !weeklyAvailable ? fiveHour : snapshot;
+      const singleShort = singleData === fiveHour;
+      const singleState = singleShort ? shortState : weeklyState;
+      const singleLabel = singleShort ? "5 小时额度" : "周额度";
+      proLeftWrap.dataset.tileWarn = String(singleState.early);
+      put("weekly-label", singleLabel);
+      put("pro-reset-label", singleShort ? "5 小时重置" : "周额度重置");
+      renderRing("quota-ring", "weekly-ring-fill", "quota-balance", singleLabel, singleState.available ? singleData.quota : null);
+      setResetTime("weekly-reset-time", singleLabel, singleData?.quota?.reset_at);
+    }
   }
 
   function selectedTrend() {
-    return chartWindow === "five-hour" ? snapshot.five_hour : snapshot;
+    return chartWindow === "five-hour" && snapshot.five_hour ? snapshot.five_hour : snapshot;
   }
 
-  function renderTrend() {
-    const isShort = chartWindow === "five-hour";
-    const data = selectedTrend();
+  function renderForecastText(statusId, deadlineId, remainderId, container, labelPrefix, data, state) {
     const { quota, estimate, history_span } = data;
-    const { available, knownEstimate, deadline, early, color } = forecastState(data);
+    const { available, knownEstimate, deadline, early, color } = state;
     const waiting = quota && !available ? "等待重置数据刷新" : !available ? "等待额度数据"
       : history_span >= 900 ? "近期额度变化不足" : "预测需至少 15 分钟记录";
     const exhausted = early && quota.remaining === 0;
-    const status = exhausted ? (isShort ? "额度已耗尽" : "本周额度已耗尽")
+    const baseStatus = exhausted ? (labelPrefix === "5 小时" ? "额度已耗尽" : "本周额度已耗尽")
       : early ? "预计耗尽" : knownEstimate ? "重置时约剩" : waiting;
-    put("forecast-status", isShort ? "5 小时 · " + status : status);
-    const forecastDeadline = byId("forecast-deadline");
-    const forecastRemainder = byId("forecast-remainder");
-    forecastDeadline.hidden = !early || exhausted;
-    forecastRemainder.hidden = early || !knownEstimate;
-    if (!forecastDeadline.hidden) {
-      forecastDeadline.textContent = resetText(deadline);
-      forecastDeadline.dateTime = new Date(deadline * 1000).toISOString();
+    put(statusId, labelPrefix ? labelPrefix + " · " + baseStatus : baseStatus);
+    const deadlineEl = byId(deadlineId);
+    const remainderEl = byId(remainderId);
+    deadlineEl.hidden = !early || exhausted;
+    remainderEl.hidden = early || !knownEstimate;
+    if (!deadlineEl.hidden) {
+      deadlineEl.textContent = resetText(deadline);
+      deadlineEl.dateTime = new Date(deadline * 1000).toISOString();
     }
-    if (!forecastRemainder.hidden) forecastRemainder.textContent = pct(estimate.at_reset);
-    risk.dataset.forecast = color;
+    if (!remainderEl.hidden) remainderEl.textContent = pct(estimate.at_reset);
+    container.dataset.forecast = color;
+  }
+
+  function renderTrend() {
+    const isShort = chartWindow === "five-hour" && !!snapshot.five_hour;
+    const data = selectedTrend();
+    const state = forecastState(data);
+    const { quota, estimate } = data;
+    const { available, knownEstimate, deadline, color } = state;
+    const rateText = knownEstimate ? formatRate(estimate) : null;
+
+    if (dualVisible) {
+      tileWeekly.setAttribute("aria-pressed", String(!isShort));
+      tileFive.setAttribute("aria-pressed", String(isShort));
+      renderForecastText(
+        "forecast-status", "forecast-deadline", "forecast-remainder",
+        plusForecastCol, isShort ? "5 小时" : "周额度", data, state,
+      );
+      const plusRateEl = byId("forecast-rate");
+      plusRateEl.hidden = !rateText;
+      if (rateText) plusRateEl.textContent = rateText;
+    } else {
+      renderForecastText(
+        "pro-forecast-status", "pro-forecast-deadline", "pro-forecast-remainder",
+        proForecastCol, "", data, state,
+      );
+      const proRateEl = byId("pro-rate");
+      proRateEl.hidden = !rateText;
+      if (rateText) proRateEl.textContent = rateText;
+    }
+
     trend.dataset.forecast = color;
     trend.setAttribute("aria-label", isShort ? "5 小时额度趋势" : "周额度趋势");
-    for (const button of chartWindows.querySelectorAll("button")) {
-      button.setAttribute("aria-pressed", String(chartWindow === button.dataset.quotaWindow));
-    }
-    byId("chart-exhaustion").hidden = deadline == null;
-    if (deadline != null) {
-      put("chart-exhaustion", deadline > quota.reset_at ? "推算耗尽 " + resetText(deadline) + "（假设无重置）" : "预计耗尽");
-    }
+    const inRange = deadline != null && quota && deadline <= quota.reset_at;
+    byId("chart-exhaustion").hidden = !inRange;
     trend.hidden = !available;
     renderPlot();
   }
 
-  for (const button of chartWindows.querySelectorAll("button")) {
-    button.addEventListener("click", () => {
-      selectWindow(button.dataset.quotaWindow);
+  for (const tile of [tileWeekly, tileFive]) {
+    tile.addEventListener("click", () => {
+      selectWindow(tile.dataset.quotaWindow);
+      renderTrend();
+      resize();
+    });
+    tile.addEventListener("keydown", event => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const target = tile === tileWeekly ? tileFive : tileWeekly;
+      target.focus();
+      selectWindow(target.dataset.quotaWindow);
       renderTrend();
       resize();
     });
@@ -563,7 +636,7 @@
     snapshot = data;
     put("sync-status", data.status || "自动更新");
     renderTokens(data);
-    renderWeeklyQuota(data);
+    renderCompactLauncher(data);
     renderWindowOptions();
     renderTrend();
     renderCards(data.cards);
@@ -577,6 +650,7 @@
     }
     resize();
   }).observe(popupSurface);
+
   if (typeof QWebChannel !== "undefined" && window.qt) {
     new QWebChannel(window.qt.webChannelTransport, channel => {
       bridge = channel.objects.hud;

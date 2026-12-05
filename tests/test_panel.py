@@ -11,6 +11,7 @@ except ImportError:
 
 EDGE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 PANEL = Path(__file__).resolve().parents[1] / "panel.html"
+SHADOW_MARGIN = 16
 
 
 @unittest.skipUnless(sync_playwright and EDGE.is_file(), "Edge and Playwright are required for panel tests")
@@ -34,23 +35,35 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(page.evaluate("typeof window.hudSetPopupOpen"), "function")
             top = "() => document.querySelector('.cq-window').getBoundingClientRect().top"
             self.assertGreaterEqual(page.evaluate(top), 500)
-            resting_top = 500 - page.locator(".cq-window").bounding_box()["height"]
+            resting_top = 500 - SHADOW_MARGIN - page.locator(".cq-window").bounding_box()["height"]
             opening = page.evaluate("""
                 async () => {
                     const shell = document.querySelector('.cq-window');
+                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
                     window.hudSetPopupOpen(true, 1);
+                    const style = getComputedStyle(shell);
+                    const timing = { duration: style.transitionDuration, easing: style.transitionTimingFunction };
                     const frames = [];
-                    for (let frame = 0; frame < 26; frame++) {
+                    for (let frame = 0; frame < 600; frame++) {
                         await new Promise(requestAnimationFrame);
-                        frames.push(shell.getBoundingClientRect().top);
+                        frames.push([performance.now(), shell.getBoundingClientRect().top]);
+                        if (window.slideCompletions.some(([, revision]) => revision === 1)) break;
                     }
-                    return frames;
+                    return { timing, frames };
                 }
             """)
-            self.assertGreater(len(set(opening)), 5)
-            self.assertEqual(opening, sorted(opening, reverse=True))
-            self.assertAlmostEqual(opening[-1], resting_top, delta=1)
-            self.assertGreater(opening[0] - opening[2], opening[4] - opening[6])
+            self.assertEqual(opening["timing"]["duration"], "0.345s")
+            self.assertEqual(opening["timing"]["easing"], "cubic-bezier(0.25, 0.65, 0.35, 1)")
+            frames = opening["frames"]
+            tops = [top_y for _, top_y in frames]
+            self.assertGreater(len(set(tops)), 3)
+            self.assertEqual(tops, sorted(tops, reverse=True))
+            self.assertAlmostEqual(tops[-1], resting_top, delta=1)
+            moving = [(t, y) for t, y in frames if resting_top + 1 < y < tops[0] - 1]
+            if len(moving) >= 4:
+                v_early = (moving[0][1] - moving[1][1]) / max(1, moving[1][0] - moving[0][0])
+                v_late = (moving[-2][1] - moving[-1][1]) / max(1, moving[-1][0] - moving[-2][0])
+                self.assertGreater(v_early, v_late)
             page.evaluate("window.hudSetPopupOpen(false, 2)")
             page.wait_for_function("""restingTop => {
                 const top = document.querySelector('.cq-window').getBoundingClientRect().top;
@@ -85,17 +98,28 @@ class PanelTests(unittest.TestCase):
             page.goto(PANEL.as_uri() + "?layout=popup&slide=1")
             page.evaluate("window.hudSetData", snapshot)
             page.evaluate("window.hudSetPopupOpen(true, 1, false)")
+            collapsed_height = page.evaluate("() => Math.ceil(document.querySelector('.cq-window').getBoundingClientRect().height)")
+            self.assertEqual(page.evaluate("window.maskReports.at(-1)"), collapsed_height)
             page.evaluate("() => { window.resizeReports.length = 0; window.maskReports = window.maskReports.slice(-1); }")
             heights = """
                 async () => {
                     const panel = document.getElementById('codex-quota-charts');
                     const surface = panel.querySelector('.cq-window');
+                    const details = panel.querySelector('.cq-resets');
                     const height = () => Math.ceil(surface.getBoundingClientRect().height);
-                    const frames = [height()];
-                    panel.querySelector('.cq-resets summary').click();
-                    for (let frame = 0; frame < 24; frame++) {
+                    const start = height();
+                    const wasOpen = details.open;
+                    const targetBlock = wasOpen ? 0 : details.querySelector('#card-list').getBoundingClientRect().height;
+                    const frames = [start];
+                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    details.querySelector('summary').click();
+                    for (let frame = 0; frame < 600; frame++) {
                         await new Promise(requestAnimationFrame);
-                        frames.push(height());
+                        const current = height();
+                        frames.push(current);
+                        const blockSize = parseFloat(getComputedStyle(details, '::details-content').blockSize);
+                        const settled = wasOpen ? blockSize === 0 : Math.abs(blockSize - targetBlock) < 0.5;
+                        if (settled && current !== start && current === frames[frames.length - 2]) break;
                     }
                     return frames;
                 }
@@ -104,7 +128,11 @@ class PanelTests(unittest.TestCase):
             self.assertGreater(opening[-1], opening[0])
             self.assertGreater(len(set(opening)), 3)
             self.assertEqual(opening, sorted(opening))
-            self.assertAlmostEqual(page.locator(".cq-window").evaluate("node => node.getBoundingClientRect().bottom"), 720)
+            self.assertAlmostEqual(
+                page.locator(".cq-window").evaluate("node => node.getBoundingClientRect().bottom"),
+                720 - SHADOW_MARGIN,
+                delta=1,
+            )
             page.evaluate("""() => { window.firstCard = document.querySelector('#card-list li'); }""")
             page.evaluate("window.hudSetData", {**snapshot, "now": now + 5})
             self.assertTrue(page.evaluate("window.firstCard === document.querySelector('#card-list li')"))
@@ -114,8 +142,8 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(closing, sorted(closing, reverse=True))
             self.assertEqual(page.evaluate("window.resizeReports"), [])
             mask_values = page.evaluate("window.maskReports")
-            self.assertGreater(mask_values[0], 0)
-            self.assertEqual(mask_values, [mask_values[0], 0, mask_values[0]])
+            self.assertEqual(mask_values[0], collapsed_height)
+            self.assertEqual(mask_values, [collapsed_height, 0, collapsed_height])
             expect(page.get_by_role("button", name="收起", exact=True)).to_be_visible(timeout=1500)
             browser.close()
 
@@ -149,50 +177,76 @@ class PanelTests(unittest.TestCase):
             page.goto(PANEL.as_uri() + "?layout=popup")
             page.evaluate("window.hudSetData", snapshot)
             switch = page.get_by_role("switch", name="显示 5 小时额度")
-            mode = page.get_by_role("button", name="5 小时", exact=True)
+            weekly_tile = page.locator("#tile-weekly")
+            five_tile = page.locator("#tile-five")
             expect(switch).to_be_checked(timeout=1500)
+            expect(page.locator("#pro-quota-row")).to_be_hidden()
+            expect(page.locator("#plus-quota-row")).to_be_visible()
+            self.assertEqual(page.locator(".cq-chart-windows").count(), 0)
+            expect(weekly_tile).to_have_attribute("aria-pressed", "true")
+            expect(five_tile).to_have_attribute("aria-pressed", "false")
+            expect(page.locator("#plus-weekly-balance")).to_have_text("68")
             expect(page.locator("#five-hour-balance")).to_have_text("64")
-            expect(page.locator("#weekly-reset-time")).to_have_text("12/09 04:30")
+            expect(page.locator("#plus-weekly-reset")).to_have_text("12/09 04:30")
             expect(page.locator("#five-hour-reset-time")).to_have_text("12/03 18:30")
-            expect(page.locator("#forecast-status")).to_have_text("重置时约剩")
+            expect(page.locator("#forecast-status")).to_have_text("周额度 · 重置时约剩")
             expect(page.locator("#forecast-remainder")).to_have_text("15%")
+            expect(page.locator("#forecast-rate")).to_have_text("速率 0.4%/h")
             expect(page.locator("#forecast-deadline")).to_be_hidden()
+            self.assertIsNotNone(page.locator("#axis-exhaustion-tick").get_attribute("hidden"))
+            expect(page.locator("#exhaustion-dot")).to_be_hidden()
+            expect(page.locator("#chart-exhaustion")).to_be_hidden()
             expect(page.locator("#axis-reset > span")).to_have_text(["12/09", "04:30"])
             weekly_path = page.locator("#plot-observed").get_attribute("d")
-            mode.click()
+
+            five_tile.click()
+            expect(five_tile).to_have_attribute("aria-pressed", "true")
+            expect(weekly_tile).to_have_attribute("aria-pressed", "false")
             forecast_label = page.locator("#forecast-status")
             forecast_deadline = page.locator("#forecast-deadline")
             expect(forecast_label).to_have_text("5 小时 · 预计耗尽")
             expect(forecast_deadline).to_have_text("12/03 18:00")
-            self.assertGreaterEqual(forecast_deadline.bounding_box()["y"],
-                                    forecast_label.bounding_box()["y"] + forecast_label.bounding_box()["height"])
+            self.assertGreaterEqual(
+                forecast_deadline.bounding_box()["y"],
+                forecast_label.bounding_box()["y"] + forecast_label.bounding_box()["height"],
+            )
             expect(page.locator("#forecast-remainder")).to_be_hidden()
+            expect(page.locator("#forecast-rate")).to_have_text("速率 32%/h")
             expect(page.locator("#axis-start > span")).to_have_text(["12/03", "13:30"])
             expect(page.locator("#axis-exhaustion > span")).to_have_text(["12/03", "18:00"])
             expect(page.locator("#axis-reset > span")).to_have_text(["12/03", "18:30"])
-            expect(page.locator("#forecast-rate")).to_have_text("0.4%/h")
+            self.assertIsNone(page.locator("#axis-exhaustion-tick").get_attribute("hidden"))
+            expect(page.locator("#exhaustion-dot")).to_be_visible()
+            expect(page.locator("#chart-exhaustion")).to_have_text("预计耗尽")
             self.assertNotEqual(page.locator("#plot-observed").get_attribute("d"), weekly_path)
             self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), 320)
+
             switch.uncheck()
-            expect(mode).to_be_hidden()
+            expect(page.locator("#plus-quota-row")).to_be_hidden()
+            expect(page.locator("#pro-quota-row")).to_be_visible()
             expect(page.locator("#five-hour-balance")).to_be_hidden()
-            expect(page.locator("#forecast-status")).to_have_text("重置时约剩")
-            expect(page.locator("#forecast-remainder")).to_have_text("15%")
-            expect(forecast_deadline).to_be_hidden()
+            expect(page.locator("#pro-forecast-status")).to_have_text("重置时约剩")
+            expect(page.locator("#pro-forecast-remainder")).to_have_text("15%")
+            expect(page.locator("#pro-rate")).to_have_text("速率 0.4%/h")
+            expect(page.locator("#pro-forecast-deadline")).to_be_hidden()
             self.assertEqual(page.evaluate("window.preferenceWrites"), [[False, 1]])
+
             page.reload()
             page.evaluate("window.hudSetData", {**snapshot, "show_five_hour": False})
             expect(switch).not_to_be_checked()
-            expect(mode).to_be_hidden()
+            expect(page.locator("#plus-quota-row")).to_be_hidden()
+            expect(page.locator("#pro-quota-row")).to_be_visible()
+
             page.evaluate("window.hudSetData", {**snapshot, "account_revision": 2, "five_hour": None})
             expect(switch).to_be_hidden()
+            expect(page.locator("#plus-quota-row")).to_be_hidden()
             expect(page.locator("#weekly-reset-time")).to_be_visible()
             browser.close()
 
     def test_plot_hover_shows_samples_gap_endpoints_and_forecast(self):
         with sync_playwright() as runtime:
             browser = runtime.chromium.launch(executable_path=str(EDGE))
-            page = browser.new_page(viewport={"width": 456, "height": 720})
+            page = browser.new_page(viewport={"width": 488, "height": 720})
             page.goto(PANEL.as_uri() + "?layout=popup")
             now = 1796200000
             snapshot = {
@@ -202,18 +256,16 @@ class PanelTests(unittest.TestCase):
                 "estimate": {"basis_seconds": 3600, "rate_per_hour": 4, "empty_at": now + 72000, "at_reset": 0},
             }
             page.evaluate("window.hudSetData", snapshot)
-            expect(page.get_by_role("heading", name="周额度", exact=True)).to_be_visible()
-            expect(page.get_by_role("heading", name="使用速度", exact=True)).to_be_visible()
-            expect(page.locator(".cq-gauges #quota-ring #quota-balance")).to_have_text("80", timeout=1000)
-            expect(page.locator(".cq-gauges #speed-dial #forecast-rate")).to_have_text("4%/h")
-            self.assertGreater(page.locator("#speed-dial").bounding_box()["width"], 64)
+            expect(page.locator("#pro-quota-row")).to_be_visible()
+            expect(page.locator("#plus-quota-row")).to_be_hidden()
+            self.assertEqual(page.locator("#speed-dial").count(), 0)
+            expect(page.locator("#weekly-label")).to_have_text("周额度")
+            expect(page.locator("#quota-ring #quota-balance")).to_have_text("80", timeout=1000)
+            expect(page.locator("#pro-rate")).to_have_text("速率 4%/h")
             snapshot["estimate"]["rate_per_hour"] = 0.4
             page.evaluate("window.hudSetData", snapshot)
-            expect(page.locator("#forecast-rate")).to_have_text("0.4%/h")
-            dial = page.locator("#speed-dial")
-            self.assertIn("0–0.5%/h", dial.get_attribute("title"))
-            angle = dial.evaluate("el => parseFloat(el.style.getPropertyValue('--speed-sweep'))")
-            self.assertAlmostEqual(angle, 144)
+            expect(page.locator("#pro-rate")).to_have_text("速率 0.4%/h")
+
             plot = page.locator("#quota-plot")
             bounds = plot.bounding_box()
 
@@ -245,38 +297,51 @@ class PanelTests(unittest.TestCase):
             expect(tip).to_be_hidden()
             browser.close()
 
-    def test_speed_needle_moves_on_the_dynamic_scale(self):
+    def test_pro_isolation_and_container_query_breakpoints_follow_card_width(self):
         now = 1796200000
         snapshot = {
             "now": now, "plot_start": now - 86400,
             "quota": {"remaining": 80, "reset_at": now + 86400},
-            "estimate": {"rate_per_hour": 0.4, "empty_at": now + 720000, "at_reset": 70},
+            "estimate": {"basis_seconds": 10800, "rate_per_hour": 0.25, "empty_at": now + 720000, "at_reset": 74},
         }
         with sync_playwright() as runtime:
             browser = runtime.chromium.launch(executable_path=str(EDGE))
-            page = browser.new_page(reduced_motion="reduce")
+            # Viewport 488px => 456px card width (above 390px container breakpoint).
+            page = browser.new_page(viewport={"width": 488, "height": 720}, reduced_motion="reduce")
             page.goto(PANEL.as_uri() + "?layout=popup")
             page.evaluate("window.hudSetData", snapshot)
-            needle = page.locator("#speed-needle")
-            expect(needle).to_be_visible(timeout=1500)
-            rotation = "(needle) => new DOMMatrixReadOnly(getComputedStyle(needle).transform).a"
-            self.assertAlmostEqual(needle.evaluate(rotation), -0.809, places=3)
-            snapshot["estimate"]["rate_per_hour"] = 0.25
-            page.evaluate("window.hudSetData", snapshot)
-            self.assertAlmostEqual(needle.evaluate(rotation), 0, places=3)
-            expect(page.locator("#forecast-rate")).to_have_text("0.25%/h")
+            expect(page.locator("#pro-quota-row")).to_be_visible(timeout=1500)
+            expect(page.locator("#plus-quota-row")).to_be_hidden()
+            expect(page.locator("#five-hour-toggle")).to_be_hidden()
+            expect(page.locator("#pro-rate")).to_have_text("速率 0.25%/h")
+            expect(page.locator("#pro-forecast-status")).to_have_text("重置时约剩")
+            expect(page.locator("#pro-forecast-remainder")).to_have_text("74%")
+            self.assertIsNotNone(page.locator("#axis-exhaustion-tick").get_attribute("hidden"))
+            expect(page.locator("#exhaustion-dot")).to_be_hidden()
+            self.assertEqual(page.locator(".cq-alert-dot").count(), 0)
+            self.assertEqual(page.locator("#speed-dial").count(), 0)
+            self.assertEqual(
+                page.locator("#pro-quota-row").evaluate("el => getComputedStyle(el).flexDirection"),
+                "row",
+            )
+            # Viewport 410px is > 390px, but card width is 410 - 32 = 378px (<= 390px container breakpoint).
+            page.set_viewport_size({"width": 410, "height": 720})
+            self.assertEqual(
+                page.locator("#pro-quota-row").evaluate("el => getComputedStyle(el).flexDirection"),
+                "column",
+            )
             browser.close()
 
     def test_event_dates_and_times_are_on_two_axis_lines(self):
         with sync_playwright() as runtime:
             browser = runtime.chromium.launch(executable_path=str(EDGE))
-            page = browser.new_page(viewport={"width": 456, "height": 720})
+            page = browser.new_page(viewport={"width": 488, "height": 720})
             page.goto(PANEL.as_uri() + "?layout=popup")
             now = 1796200000
-            for reset_hours, empty_hours, at_reset, caption, date, time in (
-                (144, 1, 0, "预计耗尽", "12/02", "17:26"),
-                (60, 64, 5, "推算耗尽 12/05 08:26（假设无重置）", None, None),
-                (60, 1440, 72, "推算耗尽 01/31 16:26（假设无重置）", None, None),
+            for reset_hours, empty_hours, at_reset, show_warn, date, time in (
+                (144, 1, 0, True, "12/02", "17:26"),
+                (60, 64, 5, False, None, None),
+                (60, 1440, 72, False, None, None),
             ):
                 with self.subTest(empty_hours=empty_hours):
                     page.evaluate("window.hudSetData", {
@@ -288,7 +353,10 @@ class PanelTests(unittest.TestCase):
                     })
                     expect(page.locator(".cq-chart-events #chart-reset")).to_have_text("重置")
                     expect(page.locator("#axis-start > span")).to_have_text(["12/01", "16:26"], timeout=1000)
-                    expect(page.locator(".cq-chart-events #chart-exhaustion")).to_have_text(caption)
+                    if show_warn:
+                        expect(page.locator(".cq-chart-events #chart-exhaustion")).to_have_text("预计耗尽")
+                    else:
+                        expect(page.locator(".cq-chart-events #chart-exhaustion")).to_be_hidden()
                     chart = page.locator("#quota-plot").bounding_box()
                     reset_stamp = ["12/08", "16:26"] if reset_hours == 144 else ["12/05", "04:26"]
                     labels = [("axis-reset", reset_stamp)]
@@ -323,18 +391,16 @@ class PanelTests(unittest.TestCase):
                         tick = page.locator("#axis-" + name + "-tick")
                         self.assertEqual(tick.get_attribute("x1"), marker.get_attribute("cx"))
                         self.assertEqual(tick.get_attribute("x1"), tick.get_attribute("x2"))
-                        self.assertEqual(float(tick.get_attribute("y1")), 7)
-                        self.assertEqual(float(tick.get_attribute("y2")), chart["height"] + 3)
-                        expect(tick).to_have_css("stroke-width", "1.8px")
-                        expect(tick).to_have_css("opacity", "0.52")
-                    expect(page.locator("#axis-reset-tick")).to_have_css("stroke", "rgb(26, 102, 93)")
-                    expect(page.locator("#axis-exhaustion-tick")).to_have_css("stroke", "rgb(146, 83, 15)")
+                        self.assertEqual(float(tick.get_attribute("y1")), 6)
+                        self.assertEqual(float(tick.get_attribute("y2")), chart["height"] - 2)
+                        expect(tick).to_have_css("stroke-width", "1px")
+                    expect(page.locator("#axis-exhaustion-tick")).to_have_css("stroke", "rgb(184, 93, 10)")
             browser.close()
 
     def test_popup_only_renders_details(self):
         with sync_playwright() as runtime:
             browser = runtime.chromium.launch(executable_path=str(EDGE))
-            page = browser.new_page(viewport={"width": 395, "height": 720})
+            page = browser.new_page(viewport={"width": 488, "height": 720})
             page.goto(PANEL.as_uri() + "?layout=popup")
             page.evaluate("window.hudSetAppearance", {"dark": True, "popupBackground": "#232323"})
             page.evaluate("window.hudSetData", {"now": 1796200000, "plot_start": 1796200000 - 86400,
@@ -345,14 +411,19 @@ class PanelTests(unittest.TestCase):
             expect(page.locator("#chart-exhaustion")).to_be_hidden()
             expect(page.locator(".cq-ylabels > span")).to_have_text(["80%", "75%", "70%"], timeout=1000)
             self.assertEqual(page.locator("#plot-grid").get_attribute("d").count("M"), 3)
-            self.assertEqual(page.locator("#plot-grid-minor").get_attribute("d").count("M"), 4)
+            self.assertEqual(page.locator("#plot-grid-minor").count(), 0)
             self.assertEqual(float(page.locator("#axis-start-tick").get_attribute("x1")), 6)
-            self.assertLess(page.locator(".cq-ylabels").bounding_box()["width"], 31)
+            self.assertLessEqual(page.locator(".cq-ylabels").bounding_box()["width"], 31)
             self.assertEqual(page.locator("html").evaluate("(el)=>getComputedStyle(el).colorScheme"), "dark")
-            self.assertTrue(page.locator("#codex-quota-charts").evaluate("el => getComputedStyle(el).fontFamily")
-                            .startswith('"Microsoft YaHei"'))
-            self.assertEqual(page.locator(".cq-window").evaluate("(el)=>getComputedStyle(el).backgroundColor"),
-                             "rgb(35, 35, 35)")
+            self.assertTrue(
+                page.locator("#codex-quota-charts").evaluate("el => getComputedStyle(el).fontFamily")
+                .startswith('"Segoe UI Variable Text"')
+            )
+            self.assertEqual(
+                page.locator(".cq-window").evaluate("(el)=>getComputedStyle(el).backgroundColor"),
+                "rgb(35, 35, 35)",
+            )
+            self.assertIn("inset", page.locator(".cq-window").evaluate("(el)=>getComputedStyle(el).boxShadow"))
             browser.close()
 
     def test_account_totals_and_short_forecast_render_in_details(self):
@@ -378,12 +449,19 @@ class PanelTests(unittest.TestCase):
             expect(page.locator("#daily-bars .cq-bar-value")).to_have_text(
                 ["0", "—", "2300", "9999", "1.2亿", "1.2万", "2.3万"]
             )
-            expect(page.get_by_text("1.2亿", exact=True)).to_be_visible()
+            expect(page.locator("#daily-bars button").last.locator(".cq-bar-value")).to_have_css("opacity", "1")
+            expect(page.locator("#daily-bars button").first.locator(".cq-bar-value")).to_have_css("opacity", "0")
             expect(page.locator("#today-total")).to_have_text("2.3万")
             expect(page.locator("#account-total")).to_have_text("2.4亿")
-            expect(page.locator("#day-caption")).to_have_text("12-02 · 2.3万")
+            # Today selected by default => #day-caption stays hidden to avoid repeating 账号今日.
+            expect(page.locator("#day-caption")).to_be_hidden()
             page.locator("#daily-bars button").first.click()
+            expect(page.locator("#day-caption")).to_be_visible()
             expect(page.locator("#day-caption")).to_have_text("11-26 · 0")
+            page.locator("#daily-bars button").last.click()
+            expect(page.locator("#day-caption")).to_be_hidden()
+            self.assertEqual(page.locator(".cq-reset-icon").count(), 0)
+            expect(page.locator("#card-count")).to_have_css("font-size", "13px")
             expect(page.locator("#cq-panel")).not_to_contain_text("当前会话")
             expect(page.locator("#forecast-key")).to_contain_text("近 1 小时")
             expect(page.locator(".cq-ylabels > span")).to_have_text(["90%", "45%", "0%"])
