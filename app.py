@@ -1,11 +1,14 @@
 """Windows companion for the approved Codex quota panel."""
 
 import argparse
+import ctypes
 import json
+import math
 import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import wintypes
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,6 +19,60 @@ from usage import FIVE_HOUR_SECONDS, AccountSnapshot, QuotaHistory, read_account
 ROOT = Path(__file__).resolve().parent
 CHINA = timezone(timedelta(hours=8), name="Asia/Shanghai")
 PLOT_LOOKBACK_SECONDS = 24 * 60 * 60
+POPUP_CARD_WIDTH = 456
+POPUP_INITIAL_CARD_HEIGHT = 480
+POPUP_SHADOW_MARGIN = 16  # CSS px on each side of the card.
+POPUP_CLOSE_FALLBACK_MS = 560
+
+
+class MonitorInfo(ctypes.Structure):
+    _fields_ = (
+        ("size", wintypes.DWORD), ("monitor", wintypes.RECT),
+        ("work", wintypes.RECT), ("flags", wintypes.DWORD),
+    )
+
+
+def monitor_work_area(user, x, y):
+    monitor = user.MonitorFromPoint(wintypes.POINT(x, y), 2)  # Nearest monitor.
+    info = MonitorInfo(size=ctypes.sizeof(MonitorInfo))
+    if monitor and user.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        return info.work.left, info.work.top, info.work.right, info.work.bottom
+    return None
+
+
+def popup_card_space(center_x, bottom, width, max_height, scale, work_area):
+    left, top, right, work_bottom = work_area
+    margin = round(POPUP_SHADOW_MARGIN * scale)
+    left += margin
+    right -= margin
+    bottom = min(bottom, work_bottom - margin)
+    width = min(width, math.floor((right - left) / scale))
+    max_height = min(max_height, math.floor((bottom - top - margin) / scale))
+    if width < 250 or max_height < 100:
+        return None
+    width_px = round(width * scale)
+    x = max(left, min(center_x - width_px // 2, right - width_px))
+    return x, bottom, width, max_height, scale
+
+
+def popup_window_geometry(card_space, card_height):
+    x, bottom, width, max_height, scale = card_space
+    margin = round(POPUP_SHADOW_MARGIN * scale)
+    width_px = round(width * scale)
+    height_px = round(min(card_height, max_height) * scale)
+    return x - margin, bottom - height_px - margin, width_px + 2 * margin, height_px + 2 * margin
+
+
+def popup_viewport_style():
+    return f"""
+        html[data-popup-slide] #codex-quota-charts {{
+            box-sizing: border-box;
+            padding: {POPUP_SHADOW_MARGIN}px;
+        }}
+        html[data-popup-slide] #codex-quota-charts:not([data-popup-open="true"]) .cq-window {{
+            transform: translateY(calc(100% + {2 * POPUP_SHADOW_MARGIN}px));
+        }}
+    """
 
 
 def check_data():
@@ -48,11 +105,11 @@ def chart_data(history, scope, quota, estimate, now, start):
 def launch(preview):
     for key in ("QTWEBENGINE_REMOTE_DEBUGGING", "QTWEBENGINE_DISABLE_SANDBOX", "QTWEBENGINE_CHROMIUM_FLAGS"):
         os.environ.pop(key, None)
-    from PySide6.QtCore import QLockFile, QObject, QPointF, QRectF, QSettings, QTimer, QUrl, Qt, Slot
+    from PySide6.QtCore import QLockFile, QObject, QPointF, QRectF, QSettings, QTimer, QUrl, Qt, Signal, Slot
     from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPen, QPolygonF, QRegion, QShortcut
     from PySide6.QtWebChannel import QWebChannel
     from PySide6.QtWebEngineCore import (
-        QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor,
+        QWebEnginePage, QWebEngineProfile, QWebEngineScript, QWebEngineSettings, QWebEngineUrlRequestInterceptor,
     )
     from PySide6.QtWebEngineWidgets import QWebEngineView
     from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton, QStyle, QSystemTrayIcon
@@ -80,6 +137,13 @@ def launch(preview):
 
         def createWindow(self, window_type):
             return None
+
+    class PopupView(QWebEngineView):
+        resized = Signal()
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self.resized.emit()
 
     class Bridge(QObject):
         @Slot(int)
@@ -261,12 +325,15 @@ def launch(preview):
             self.account = AccountSnapshot()
             self.account_revision = 0
             self.win = CodexWindow()
+            self.win.user.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+            self.win.user.MonitorFromPoint.restype = wintypes.HMONITOR
+            self.win.user.GetMonitorInfoW.argtypes = (wintypes.HMONITOR, ctypes.POINTER(MonitorInfo))
             self.locator = ComposerLocator(ROOT / "composer.ps1")
             self.jobs = ThreadPoolExecutor(max_workers=1, thread_name_prefix="quota-hud")
             self.account_job = None
             self.next_account = 0
             self.target = None
-            self.height = 480
+            self.popup_card_height = POPUP_INITIAL_CARD_HEIGHT
             self.expanded = False
             self.popup_requested = False
             self.ready = False
@@ -290,6 +357,7 @@ def launch(preview):
             self.escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.view)
             self.escape.activated.connect(lambda: self.toggle_popup(False))
             self.popup = self.build_popup()
+            self.popup.resized.connect(self.apply_popup_mask)
 
             self.tray = QSystemTrayIcon(app.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon), app)
             self.tray.setToolTip("Codex 用量与额度")
@@ -319,12 +387,22 @@ def launch(preview):
             self.win.remove_frame(int(view.winId()))
 
         def build_popup(self):
-            view = QWebEngineView()
+            view = PopupView()
             view.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-            self.setup_window(view, "Codex Quota HUD details", 456, self.height)
+            margin = 2 * POPUP_SHADOW_MARGIN
+            self.setup_window(view, "Codex Quota HUD details",
+                              POPUP_CARD_WIDTH + margin, self.popup_card_height + margin)
             page = LocalPage(self.profile, view)
             page.setBackgroundColor(Qt.GlobalColor.transparent)
             view.setPage(page)
+            viewport_style = QWebEngineScript()
+            viewport_style.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+            viewport_style.setSourceCode("""(() => {
+                const style = document.createElement('style');
+                style.textContent = """ + json.dumps(popup_viewport_style()) + """;
+                document.head.append(style);
+            })();""")
+            page.scripts().insert(viewport_style)
             for name in (
                 "JavascriptCanOpenWindows", "LocalStorageEnabled", "LocalContentCanAccessRemoteUrls",
                 "ScreenCaptureEnabled", "FullScreenSupportEnabled", "DnsPrefetchEnabled",
@@ -352,8 +430,8 @@ def launch(preview):
             first_measurement = not self.popup_height_ready
             self.popup_height_ready = True
             height = max(100, height)
-            if height != self.height:
-                self.height = height
+            if height != self.popup_card_height:
+                self.popup_card_height = height
                 self.place_popup()
             if first_measurement and self.ready and self.popup_requested:
                 QTimer.singleShot(0, lambda: self.toggle_popup(self.popup_requested))
@@ -373,7 +451,7 @@ def launch(preview):
             if expanded == self.expanded or (expanded and not (self.ready and self.popup_height_ready)):
                 return
             self.follow()
-            if expanded and not self.popup_space:
+            if not self.popup_space:
                 self.popup_requested = False
                 return
             self.expanded = expanded
@@ -386,7 +464,7 @@ def launch(preview):
             else:
                 self.set_popup_slide(expanded, revision)
                 if not expanded:
-                    QTimer.singleShot(560, lambda: self.popup_slide_finished(False, revision))
+                    QTimer.singleShot(POPUP_CLOSE_FALLBACK_MS, lambda: self.popup_slide_finished(False, revision))
 
         def set_popup_slide(self, expanded, revision, animate=True):
             args = json.dumps([expanded, revision, animate])
@@ -414,17 +492,16 @@ def launch(preview):
         def place_popup(self):
             if not self.popup_space:
                 return
-            x, bottom, width, max_height, scale = self.popup_space
-            width_px = round(width * scale)
-            height_px = round(min(self.height, max_height) * scale)
-            geometry = (x, bottom - height_px, width_px, height_px)
+            geometry = popup_window_geometry(self.popup_space, self.popup_card_height)
             if geometry != self.popup_geometry and self.win.place(int(self.popup.winId()), *geometry):
                 self.popup_geometry = geometry
-                self.apply_popup_mask()
 
         def apply_popup_mask(self):
             height = self.popup.height()
+            # A collapsed reset list reserves card space above the visible body.
             content = self.popup_mask_height
+            if content:
+                content += 2 * POPUP_SHADOW_MARGIN
             bounds = (0, height - content, self.popup.width(), content) if 0 < content < height else None
             if bounds != self.popup_mask:
                 self.popup_mask = bounds
@@ -436,14 +513,26 @@ def launch(preview):
         def refresh(self):
             self.next_account = 0
 
-        def follow(self):
-            max_height = max(100, self.view.screen().availableGeometry().height() - 80)
-            if preview:
-                bounds, scale = self.win.bounds(int(self.view.winId()))
-                width = 456
-                left = (bounds[0] + bounds[2] - round(width * scale)) // 2
-                self.popup_space = (left, bounds[1] - round(6 * scale), width, max_height, scale)
+        def dock_popup(self, launcher_bounds, bottom, width, max_height, scale):
+            left, top, right, lower = launcher_bounds
+            center_x, center_y = (left + right) // 2, (top + lower) // 2
+            work_area = monitor_work_area(self.win.user, center_x, center_y)
+            self.popup_space = (popup_card_space(center_x, bottom, width, max_height, scale, work_area)
+                                if work_area else None)
+            if self.popup_space:
                 self.place_popup()
+            else:
+                self.clear_popup()
+
+        def follow(self):
+            if preview:
+                measured = self.win.bounds(int(self.view.winId()))
+                if measured:
+                    bounds, scale = measured
+                    max_height = self.view.screen().availableGeometry().height()
+                    self.dock_popup(bounds, bounds[1] - math.ceil(6 * scale), POPUP_CARD_WIDTH, max_height, scale)
+                else:
+                    self.clear_popup()
                 return
             foreground = self.win.foreground()
             own_window = self.win.pid(foreground) == os.getpid()
@@ -497,12 +586,18 @@ def launch(preview):
                 self.launcher_position = x, y
             if not self.view.isVisible():
                 self.view.show()
-            popup = composer_position(bounds, anchor["composer"], anchor["row"], anchor["controls"],
-                                      scale, max_height, True)
-            if popup:
-                left, top, width, available_height = popup
-                self.popup_space = (left, top + round(available_height * scale), width, available_height, scale)
-                self.place_popup()
+            launcher = self.win.bounds(int(self.view.winId()))
+            if not launcher:
+                self.clear_popup()
+                return
+            launcher_bounds, popup_scale = launcher
+            max_height = math.floor((bounds[3] - bounds[1]) / popup_scale)
+            card = composer_position(bounds, anchor["composer"], anchor["row"], anchor["controls"],
+                                     popup_scale, max_height, True)
+            if card:
+                _, top, width, available_height = card
+                self.dock_popup(launcher_bounds, top + round(available_height * popup_scale),
+                                width, available_height, popup_scale)
             else:
                 self.clear_popup()
 
