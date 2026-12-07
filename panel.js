@@ -76,7 +76,8 @@
   function formatRate(estimate) {
     const hourly = estimate?.rate_per_hour;
     if (!Number.isFinite(hourly)) return null;
-    return "速率 " + Number(hourly.toFixed(hourly < 1 ? 2 : 1)) + "%/h";
+    const prefix = estimate.using_last_rate ? "上次速率 " : "速率 ";
+    return prefix + Number(hourly.toFixed(hourly < 1 ? 2 : 1)) + "%/h";
   }
 
   function setResetTime(id, label, reset) {
@@ -461,7 +462,9 @@
     if (estimate?.basis_seconds) {
       const span = estimate.basis_seconds < 3600 ? Math.round(estimate.basis_seconds / 60) + " 分钟"
         : Math.round(estimate.basis_seconds / 360) / 10 + " 小时";
-      put("forecast-span", "近 " + span + "估算");
+      const description = estimate.idle_seconds ? span + " · 含空闲"
+        : estimate.using_last_rate ? "按上次速率" : "近 " + span + "估算";
+      put("forecast-span", description);
     } else {
       put("forecast-span", "预计");
     }

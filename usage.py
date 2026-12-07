@@ -121,6 +121,8 @@ class Estimate:
     at_reset: float
     basis_seconds: float | None = None
     rate_per_hour: float | None = None
+    using_last_rate: bool = False
+    idle_seconds: float = 0
 
 
 class QuotaHistory:
@@ -197,27 +199,56 @@ class QuotaHistory:
             return Estimate(now, 0)
         # A weekly forecast needs an hour of evidence; the 5-hour window needs half an hour.
         minimum_span = min(3600, self.forecast_seconds / 2)
-        oldest = now - self.forecast_seconds - minimum_span
-        samples = [(stamp, value) for stamp, value in self.samples(scope, quota) if oldest <= stamp <= now]
-        if not samples or samples[-1][1] != quota.remaining or now - samples[-1][0] > MAX_FORECAST_SAMPLE_GAP:
+        samples = [(stamp, value) for stamp, value in self.samples(scope, quota) if stamp <= now]
+        if not samples:
+            return None
+        latest_stamp, latest_balance = samples[-1]
+        if latest_balance != quota.remaining or now - latest_stamp > MAX_FORECAST_SAMPLE_GAP:
             return None
 
-        # Anchor to the last confirmed decline so identical samples don't move the deadline.
         anchor = None
-        baseline = None
-        weighted_seconds = 0
-        weighted_decline = 0
         for index in range(len(samples) - 1, 0, -1):
             stamp, balance = samples[index]
-            previous_stamp, previous_balance = samples[index - 1]
-            if stamp - previous_stamp > MAX_FORECAST_SAMPLE_GAP or balance > previous_balance:
-                break
+            previous_balance = samples[index - 1][1]
+            if balance == previous_balance:
+                continue
             if anchor is None:
-                if now - stamp > minimum_span:
-                    break
-                if balance == previous_balance:
-                    continue
                 anchor = stamp
+            if balance < previous_balance:
+                measured = self._rate_ending_at(samples, index, minimum_span)
+                if measured is not None:
+                    break
+        else:
+            flat_since = samples[0][0] if anchor is None else anchor
+            idle_seconds = latest_stamp - flat_since
+            if idle_seconds < minimum_span:
+                return None
+            return Estimate(None, quota.remaining, idle_seconds, 0, idle_seconds=idle_seconds)
+
+        span, weighted_seconds, weighted_decline = measured
+        # After the last balance change, equal samples establish zero net consumption.
+        idle_seconds = latest_stamp - anchor
+        rate = weighted_decline / (weighted_seconds + idle_seconds)
+        projection_start = latest_stamp
+        empty_at = projection_start + quota.remaining / rate
+        if empty_at <= now:
+            projection_start = now
+            empty_at = projection_start + quota.remaining / rate
+        reset_balance = max(0, quota.remaining - (quota.reset_at - projection_start) * rate)
+        return Estimate(empty_at, reset_balance, span + idle_seconds, rate * 3600,
+                        using_last_rate=anchor != samples[index][0], idle_seconds=idle_seconds)
+
+    def _rate_ending_at(self, samples, index, minimum_span):
+        anchor, end_balance = samples[index]
+        baseline = (anchor, end_balance)
+        weighted_seconds = 0
+        weighted_decline = 0
+        for cursor in range(index, 0, -1):
+            stamp, balance = samples[cursor]
+            previous_stamp, previous_balance = samples[cursor - 1]
+            consumes_across_gap = stamp - previous_stamp > MAX_FORECAST_SAMPLE_GAP and balance != previous_balance
+            if balance > previous_balance or consumes_across_gap:
+                break
             if anchor - previous_stamp > self.forecast_seconds:
                 break
             # Fade older intervals out before they cross the lookback boundary.
@@ -227,18 +258,11 @@ class QuotaHistory:
             weighted_decline += (previous_balance - balance) * weight
             baseline = (previous_stamp, previous_balance)
 
-        if baseline is None:
-            return None
         span = anchor - baseline[0]
-        decline = baseline[1] - quota.remaining
+        decline = baseline[1] - end_balance
         if span < minimum_span or decline < 2:
             return None
-        rate = weighted_decline / weighted_seconds
-        empty_at = anchor + quota.remaining / rate
-        if empty_at <= now:
-            return None
-        return Estimate(empty_at, max(0, quota.remaining - (quota.reset_at - anchor) * rate),
-                        span, rate * 3600)
+        return span, weighted_seconds, weighted_decline
 
 
 def rpc_message(request_id, method):

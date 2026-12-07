@@ -307,6 +307,10 @@ def launch(preview):
                     detail = f"可撑到重置。若不重置，推算耗尽 {exhaustion}"
                 else:
                     detail = f"预计耗尽 {exhaustion}，与重置同一时刻"
+                if estimate.idle_seconds:
+                    detail = "含空闲用时 · " + detail
+                elif estimate.using_last_rate:
+                    detail = "按上次速率 · " + detail
             usage = (remaining, amount, reset_time, exhaustion, warning, detail)
             if usage != self.usage:
                 self.usage = usage

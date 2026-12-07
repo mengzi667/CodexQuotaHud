@@ -267,8 +267,14 @@ class PanelTests(unittest.TestCase):
             expect(page.locator("#quota-ring #quota-balance")).to_have_text("80", timeout=1000)
             expect(page.locator("#pro-rate")).to_have_text("速率 4%/h")
             snapshot["estimate"]["rate_per_hour"] = 0.4
+            snapshot["estimate"]["using_last_rate"] = True
+            page.evaluate("window.hudSetData", snapshot)
+            expect(page.locator("#pro-rate")).to_have_text("上次速率 0.4%/h")
+            expect(page.locator("#forecast-span")).to_have_text("按上次速率")
+            snapshot["estimate"].update(using_last_rate=False, basis_seconds=7200, idle_seconds=3600)
             page.evaluate("window.hudSetData", snapshot)
             expect(page.locator("#pro-rate")).to_have_text("速率 0.4%/h")
+            expect(page.locator("#forecast-span")).to_have_text("2 小时 · 含空闲")
 
             plot = page.locator("#quota-plot")
             bounds = plot.bounding_box()

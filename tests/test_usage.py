@@ -180,7 +180,7 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(estimate.basis_seconds, 3600)
             self.assertEqual(estimate.rate_per_hour, 4)
 
-    def test_forecast_waits_after_a_gap_and_keeps_its_date_until_consumption_changes(self):
+    def test_forecast_lowers_the_rate_as_measured_idle_time_accumulates(self):
         with TemporaryDirectory() as directory:
             history = QuotaHistory(Path(directory) / "history.json")
             start = 3000000
@@ -196,10 +196,47 @@ class AccountTests(unittest.TestCase):
             estimate = history.forecast("a", quota, last_drop)
             self.assertEqual(estimate.empty_at, last_drop + 39 * 3600)
             self.assertIsNone(history.forecast("a", quota, last_drop + 901))
+            deadline = estimate.empty_at
             for minutes in (15, 30, 45, 60):
                 history.record("a", quota, last_drop + minutes * 60)
-                self.assertEqual(history.forecast("a", quota, last_drop + minutes * 60), estimate)
-            self.assertIsNone(history.forecast("a", quota, last_drop + 3601))
+                adjusted = history.forecast("a", quota, last_drop + minutes * 60)
+                self.assertGreater(adjusted.empty_at, deadline)
+                self.assertEqual(adjusted.idle_seconds, minutes * 60)
+                deadline = adjusted.empty_at
+            resumed = last_drop + 3 * 3600
+            history.record("a", quota, resumed)
+            reused = history.forecast("a", quota, resumed)
+            self.assertEqual(reused.idle_seconds, 3 * 3600)
+            self.assertEqual(reused.rate_per_hour, .5)
+            self.assertEqual(reused.empty_at, resumed + 156 * 3600)
+
+    def test_forecast_counts_idle_time_when_samples_outlast_the_original_deadline(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            now = 3000000
+            reset = now + 24 * 3600
+            quota = Quota(2, reset)
+            for offset, balance in [(3600, 10), (2700, 8), (1800, 6), (900, 4), (0, 2)]:
+                history.record("a", Quota(balance, reset), now - offset)
+            self.assertEqual(history.forecast("a", quota, now).empty_at, now + 900)
+            history.record("a", quota, now + 960)
+            revised = history.forecast("a", quota, now + 960)
+            self.assertIsNotNone(revised)
+            self.assertEqual(revised.empty_at, now + 2100)
+            history.record("a", quota, now + 1080)
+            self.assertEqual(history.forecast("a", quota, now + 1080).empty_at, now + 2250)
+
+    def test_forecast_includes_an_unchanged_gap_before_consumption_resumes(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            now = 3000000
+            reset = now + 24 * 3600
+            quota = Quota(78, reset)
+            for offset, balance in [(3600, 80), (900, 80), (0, 78)]:
+                history.record("a", Quota(balance, reset), now - offset)
+            estimate = history.forecast("a", quota, now)
+            self.assertIsNotNone(estimate)
+            self.assertEqual(estimate.rate_per_hour, 2)
 
     def test_forecast_discards_samples_before_a_balance_increase(self):
         with TemporaryDirectory() as directory:
@@ -226,7 +263,7 @@ class AccountTests(unittest.TestCase):
             self.assertGreater(current.rate_per_hour, previous.rate_per_hour)
             self.assertLess(current.empty_at, previous.empty_at)
 
-    def test_flat_short_window_keeps_observations_without_a_countdown(self):
+    def test_flat_window_projects_remaining_quota_without_an_exhaustion_date(self):
         with TemporaryDirectory() as directory:
             history = QuotaHistory(Path(directory) / "history.json")
             now = 3000000
@@ -234,7 +271,10 @@ class AccountTests(unittest.TestCase):
             history.record("a", quota, now - 3600)
             history.record("a", quota, now)
             self.assertEqual(len(history.samples("a", quota)), 2)
-            self.assertIsNone(history.forecast("a", quota, now))
+            estimate = history.forecast("a", quota, now)
+            self.assertIsNone(estimate.empty_at)
+            self.assertEqual(estimate.rate_per_hour, 0)
+            self.assertEqual(estimate.at_reset, quota.remaining)
 
 
 if __name__ == "__main__":
