@@ -7,6 +7,7 @@ import math
 import os
 import sys
 import time
+from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from dataclasses import asdict
@@ -92,13 +93,14 @@ def check_data():
 
 def chart_data(history, scope, quota, estimate, now, start):
     samples = history.samples(scope, quota)
+    # Keep the nearest sample before the display boundary so the line can cross it.
+    first = max(0, bisect_left(samples, (start,)) - 1)
     return {
         "window_seconds": history.window_seconds,
         "plot_start": start,
-        "history_span": now - samples[0][0] if len(samples) > 1 else 0,
         "quota": asdict(quota) if quota else None,
         "estimate": asdict(estimate) if estimate else None,
-        "points": [(stamp, value) for stamp, value in samples if start <= stamp <= now],
+        "points": [(stamp, value) for stamp, value in samples[first:] if stamp <= now],
     }
 
 
@@ -630,9 +632,10 @@ def launch(preview):
 
         def render(self):
             # Refresh time-based chart markers without repainting on every placement check.
-            now = int(time.time() // 5) * 5
+            clock = time.time()
+            now = int(clock // 5) * 5
             quota = self.account.weekly
-            estimate = self.history.forecast(self.account.key, quota, now) if quota else None
+            estimate = self.history.forecast(self.account.key, quota, clock) if quota else None
             self.view.set_usage(quota, now, estimate)
             if not self.ready:
                 return
@@ -643,7 +646,7 @@ def launch(preview):
             five_hour_data = None
             show_five_hour = False
             if five_hour:
-                five_hour_estimate = self.five_hour_history.forecast(self.account.key, five_hour, now)
+                five_hour_estimate = self.five_hour_history.forecast(self.account.key, five_hour, clock)
                 five_hour_data = chart_data(self.five_hour_history, self.account.key, five_hour, five_hour_estimate,
                                             now, five_hour.reset_at - FIVE_HOUR_SECONDS)
                 show_five_hour = self.preferences.value(f"fiveHour/{self.account.key}", True, type=bool)

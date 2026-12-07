@@ -18,6 +18,7 @@ WEEK_SECONDS = WEEK_MINUTES * 60
 FIVE_HOUR_MINUTES = 5 * 60
 FIVE_HOUR_SECONDS = FIVE_HOUR_MINUTES * 60
 RESET_CLOCK_TOLERANCE = 60
+MAX_FORECAST_SAMPLE_GAP = 15 * 60
 
 
 def number(value):
@@ -123,7 +124,7 @@ class Estimate:
 
 
 class QuotaHistory:
-    def __init__(self, path, *, window_seconds=WEEK_SECONDS, forecast_seconds=72 * 3600):
+    def __init__(self, path, *, window_seconds=WEEK_SECONDS, forecast_seconds=3 * 3600):
         self.path = path
         self.window_seconds = window_seconds
         self.forecast_seconds = forecast_seconds
@@ -194,20 +195,49 @@ class QuotaHistory:
             return None
         if quota.remaining == 0:
             return Estimate(now, 0)
-        target = now - self.forecast_seconds
-        tolerance = self.forecast_seconds / 12
-        earlier = [(stamp, value) for stamp, value in self.samples(scope, quota)
-                   if target - tolerance <= stamp <= now - 15 * 60]
-        if not earlier:
+        # A weekly forecast needs an hour of evidence; the 5-hour window needs half an hour.
+        minimum_span = min(3600, self.forecast_seconds / 2)
+        oldest = now - self.forecast_seconds - minimum_span
+        samples = [(stamp, value) for stamp, value in self.samples(scope, quota) if oldest <= stamp <= now]
+        if not samples or samples[-1][1] != quota.remaining or now - samples[-1][0] > MAX_FORECAST_SAMPLE_GAP:
             return None
-        long_window = [(stamp, value) for stamp, value in earlier if stamp <= target]
-        stamp, remaining_before = max(long_window) if long_window else min(earlier)
-        decline = remaining_before - quota.remaining
-        if decline < 1:
+
+        # Anchor to the last confirmed decline so identical samples don't move the deadline.
+        anchor = None
+        baseline = None
+        weighted_seconds = 0
+        weighted_decline = 0
+        for index in range(len(samples) - 1, 0, -1):
+            stamp, balance = samples[index]
+            previous_stamp, previous_balance = samples[index - 1]
+            if stamp - previous_stamp > MAX_FORECAST_SAMPLE_GAP or balance > previous_balance:
+                break
+            if anchor is None:
+                if now - stamp > minimum_span:
+                    break
+                if balance == previous_balance:
+                    continue
+                anchor = stamp
+            if anchor - previous_stamp > self.forecast_seconds:
+                break
+            # Fade older intervals out before they cross the lookback boundary.
+            age = anchor - (previous_stamp + stamp) / 2
+            weight = min(1, 2 * (1 - age / self.forecast_seconds))
+            weighted_seconds += (stamp - previous_stamp) * weight
+            weighted_decline += (previous_balance - balance) * weight
+            baseline = (previous_stamp, previous_balance)
+
+        if baseline is None:
             return None
-        span = now - stamp
-        rate = decline / span
-        return Estimate(now + quota.remaining / rate, max(0, quota.remaining - (quota.reset_at - now) * rate),
+        span = anchor - baseline[0]
+        decline = baseline[1] - quota.remaining
+        if span < minimum_span or decline < 2:
+            return None
+        rate = weighted_decline / weighted_seconds
+        empty_at = anchor + quota.remaining / rate
+        if empty_at <= now:
+            return None
+        return Estimate(empty_at, max(0, quota.remaining - (quota.reset_at - anchor) * rate),
                         span, rate * 3600)
 
 

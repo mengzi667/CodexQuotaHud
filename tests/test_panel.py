@@ -2,6 +2,10 @@ import re
 import unittest
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from app import chart_data
+from usage import Quota, QuotaHistory
 
 try:
     from playwright.sync_api import expect, sync_playwright
@@ -297,6 +301,38 @@ class PanelTests(unittest.TestCase):
             expect(tip).to_be_hidden()
             browser.close()
 
+    def test_quota_gap_crossing_plot_start_connects_if_the_balance_is_stable(self):
+        with TemporaryDirectory() as directory, sync_playwright() as runtime:
+            now = 1796200000
+            start = now - 86400
+            quota = Quota(73, now + 3 * 86400)
+            history = QuotaHistory(Path(directory) / "history.json")
+            earlier = now - 36 * 3600
+            later = now - 2 * 3600
+            history.record("sample", Quota(79, quota.reset_at), earlier - 120)
+            history.record("sample", Quota(74, quota.reset_at), earlier)
+            history.record("sample", quota, later)
+            history.record("sample", quota, now - 120)
+            payload = chart_data(history, "sample", quota, None, now, start)
+            self.assertEqual(payload["points"][0], (earlier, 74))
+            browser = runtime.chromium.launch(executable_path=str(EDGE))
+            page = browser.new_page(viewport={"width": 488, "height": 720})
+            page.goto(PANEL.as_uri() + "?layout=popup")
+            page.evaluate("window.hudSetData", {**payload, "now": now})
+            path = page.locator("#plot-observed")
+            self.assertTrue(path.get_attribute("d").startswith("M6,"))
+            plot = page.locator("#quota-plot").bounding_box()
+            page.mouse.move(plot["x"] + 22, plot["y"] + 2)
+            expect(page.locator("#plot-hover")).to_contain_text("采样间隔")
+            expect(page.locator("#plot-hover-value")).to_contain_text("74%")
+            expect(page.locator("#plot-hover-value")).to_contain_text("73%")
+
+            history.record("sample", Quota(74.1, quota.reset_at), earlier)
+            payload = chart_data(history, "sample", quota, None, now, start)
+            page.evaluate("window.hudSetData", {**payload, "now": now})
+            self.assertFalse(path.get_attribute("d").startswith("M6,"))
+            browser.close()
+
     def test_pro_isolation_and_container_query_breakpoints_follow_card_width(self):
         now = 1796200000
         snapshot = {
@@ -398,15 +434,25 @@ class PanelTests(unittest.TestCase):
             browser.close()
 
     def test_popup_only_renders_details(self):
-        with sync_playwright() as runtime:
+        with TemporaryDirectory() as directory, sync_playwright() as runtime:
+            now = 1796200000
+            quota = Quota(75, 1796791500)
+            history = QuotaHistory(Path(directory) / "history.json")
+            for stamp, remaining in ((now - 240, 76), (now - 120, 75), (now + 120, 99)):
+                history.record("sample", Quota(remaining, quota.reset_at), stamp)
+            payload = chart_data(history, "sample", quota, None, now, now - 86400)
+            self.assertEqual(payload["points"], [(now - 240, 76), (now - 120, 75)])
             browser = runtime.chromium.launch(executable_path=str(EDGE))
             page = browser.new_page(viewport={"width": 488, "height": 720})
             page.goto(PANEL.as_uri() + "?layout=popup")
             page.evaluate("window.hudSetAppearance", {"dark": True, "popupBackground": "#232323"})
-            page.evaluate("window.hudSetData", {"now": 1796200000, "plot_start": 1796200000 - 86400,
-                                               "quota": {"remaining": 75, "reset_at": 1796791500}})
+            page.evaluate("window.hudSetData", {**payload, "now": now})
             expect(page.locator(".cq-titlebar")).to_be_hidden()
             expect(page.locator("#cq-panel")).to_be_visible()
+            expect(page.locator("#pro-forecast-status")).to_have_text("暂无法估算")
+            expect(page.locator("#quota-trend")).to_be_visible()
+            self.assertIn("L", page.locator("#plot-observed").get_attribute("d"))
+            self.assertEqual(page.locator("#plot-forecast").get_attribute("d"), "")
             expect(page.locator("#axis-reset > span")).to_have_text(["12/09", "12:45"])
             expect(page.locator("#chart-exhaustion")).to_be_hidden()
             expect(page.locator(".cq-ylabels > span")).to_have_text(["80%", "75%", "70%"], timeout=1000)

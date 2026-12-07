@@ -304,7 +304,8 @@
     const x = hoverPointer?.clientX - bounds.left;
     const y = hoverPointer?.clientY - bounds.top;
     const inside = x >= 0 && x <= bounds.width && y >= 0 && y <= bounds.height;
-    const hit = inside && plotGeometry ? findPlotHit(x, plotGeometry.tracks) : null;
+    const hit = inside && plotGeometry && x >= plotGeometry.left - 4
+      ? findPlotHit(Math.max(x, plotGeometry.left), plotGeometry.tracks) : null;
     plotHover.hidden = !hit;
     hoverMark.toggleAttribute("hidden", !hit);
     if (!hit) return;
@@ -393,7 +394,19 @@
     const reset = quota.reset_at;
     const windowStart = reset - windowSeconds;
     const current = Math.max(windowStart, Math.min(now, reset));
-    const observed = (points ?? []).filter(([stamp]) => stamp >= Math.max(start, windowStart) && stamp <= current);
+    const visibleStart = Math.max(start, windowStart);
+    const samples = (points ?? []).filter(([stamp]) => stamp >= windowStart && stamp <= current);
+    const observed = samples.filter(([stamp]) => stamp >= visibleStart);
+    const beforeStart = samples.findLast(([stamp]) => stamp < visibleStart);
+    const balanceTolerance = 1 + 100 * Number.EPSILON;
+    const canJoin = ([from, fromBalance], [to, toBalance]) =>
+      to - from <= samplingGap || Math.abs(toBalance - fromBalance) <= balanceTolerance;
+    const first = observed[0];
+    const crossesStart = beforeStart && first && first[0] > visibleStart && canJoin(beforeStart, first);
+    if (crossesStart) {
+      const fraction = (visibleStart - beforeStart[0]) / (first[0] - beforeStart[0]);
+      observed.unshift([visibleStart, beforeStart[1] + fraction * (first[1] - beforeStart[1])]);
+    }
     const empty = estimate?.empty_at;
     const inRange = Number.isFinite(empty) && start <= empty && empty <= reset;
     const early = inRange && empty < reset;
@@ -414,12 +427,11 @@
     const x = stamp => leftInset + (stamp - start) * pixelsPerSecond;
     const y = value => 6 + (upper - value) / (upper - lower) * (height - 12);
     const point = ([stamp, value]) => x(stamp) + "," + y(value);
-    const balanceTolerance = 1 + 100 * Number.EPSILON;
     const segments = [];
     for (const sample of observed) {
       const segment = segments.at(-1);
       const previous = segment?.at(-1);
-      if (!previous || (sample[0] - previous[0] > samplingGap && Math.abs(sample[1] - previous[1]) > balanceTolerance)) {
+      if (!previous || !canJoin(previous, sample)) {
         segments.push([sample]);
       } else {
         segment.push(sample);
@@ -460,9 +472,13 @@
       const [stamp, balance] = sample;
       return { stamp, balance, x: x(stamp), y: y(balance), latest: sample === latest };
     };
-    const tracks = segments.map(segment => ({ nodes: segment.map(locate), forecast: false }));
+    const tracks = segments.map((segment, index) => {
+      // Hover across the clipped edge still uses the actual sampled endpoints.
+      const samples = crossesStart && index === 0 ? [beforeStart, ...segment.slice(1)] : segment;
+      return { nodes: samples.map(locate), forecast: false };
+    });
     if (estimate && endpoint > current) tracks.push({ nodes: [locate(latest), locate([endpoint, boundary])], forecast: true });
-    plotGeometry = { width, height, tracks };
+    plotGeometry = { width, height, left: x(visibleStart), tracks };
     if (hoverPointer) renderPlotHover();
   }
 
@@ -550,10 +566,9 @@
   }
 
   function renderForecastText(statusId, deadlineId, remainderId, container, labelPrefix, windowKey, data, state) {
-    const { quota, estimate, history_span } = data;
+    const { quota, estimate } = data;
     const { available, knownEstimate, deadline, early, color } = state;
-    const waiting = quota && !available ? "等待重置数据刷新" : !available ? "等待额度数据"
-      : history_span >= 900 ? "近期额度变化不足" : "预测需至少 15 分钟记录";
+    const waiting = quota && !available ? "等待重置数据刷新" : !available ? "等待额度数据" : "暂无法估算";
     const exhausted = early && quota.remaining === 0;
     const isFiveHour = windowKey === "five-hour";
     const baseStatus = exhausted ? (isFiveHour ? "额度已耗尽" : "本周额度已耗尽")

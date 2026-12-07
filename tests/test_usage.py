@@ -110,11 +110,13 @@ class AccountTests(unittest.TestCase):
             history.record("a", Quota(99, reset), now - 10800)
             history.record("a", Quota(99, reset - 18000), now - 10800)
             history.record("a", Quota(100, reset), now - 7200)
-            history.record("a", Quota(96, reset), now - 3600)
+            for offset, balance in [(3600, 96), (2700, 88), (1800, 80), (900, 72)]:
+                history.record("a", Quota(balance, reset), now - offset)
             quota = Quota(64, reset)
             history.record("a", quota, now)
             history = QuotaHistory(path, window_seconds=18000, forecast_seconds=3600)
-            self.assertEqual(history.samples("a", quota), [(now - 7200, 100), (now - 3600, 96), (now, 64)])
+            self.assertEqual(history.samples("a", quota)[0], (now - 7200, 100))
+            self.assertEqual(len(history.samples("a", quota)), 6)
             estimate = history.forecast("a", quota, now)
             self.assertEqual(estimate.rate_per_hour, 32)
             self.assertEqual(estimate.empty_at, now + 7200)
@@ -125,15 +127,17 @@ class AccountTests(unittest.TestCase):
             history = QuotaHistory(Path(directory) / "history.json")
             now = 3000000
             reset = now + 66 * 3600
-            past = now - 72 * 3600
-            history.record("a", Quota(61, reset-100), past)
-            history.record("a", Quota(28, reset), now)
-            self.assertIsNone(history.forecast("a", Quota(28, reset), now))
-            history.record("a", Quota(52, reset), past)
-            estimate = history.forecast("a", Quota(28, reset), now)
-            self.assertEqual(estimate.empty_at, now + 84*3600)
-            self.assertEqual(estimate.at_reset, 6)
-            self.assertIsNone(history.forecast("b", Quota(28, reset), now))
+            quota = Quota(68, reset)
+            for offset, balance in [(3600, 72), (2700, 71), (1800, 70), (900, 69)]:
+                history.record("a", Quota(balance, reset - 100), now - offset)
+            history.record("a", quota, now)
+            self.assertIsNone(history.forecast("a", quota, now))
+            for offset, balance in [(3600, 72), (2700, 71), (1800, 70), (900, 69)]:
+                history.record("a", Quota(balance, reset), now - offset)
+            estimate = history.forecast("a", quota, now)
+            self.assertEqual(estimate.empty_at, now + 17 * 3600)
+            self.assertEqual(estimate.at_reset, 0)
+            self.assertIsNone(history.forecast("b", quota, now))
 
     def test_history_survives_a_different_reset_and_account_across_restart(self):
         with TemporaryDirectory() as directory:
@@ -155,11 +159,12 @@ class AccountTests(unittest.TestCase):
             history = QuotaHistory(Path(directory) / "history.json")
             now = 3000000
             reset = now + 60 * 3600
-            history.record("a", Quota(72, reset), now - 1800)
+            for offset, balance in [(3600, 73), (2700, 72), (1800, 72), (900, 70)]:
+                history.record("a", Quota(balance, reset), now - offset)
             quota = Quota(69, reset + 22)
             history.record("a", quota, now)
-            self.assertEqual(history.samples("a", quota), [(now - 1800, 72), (now, 69)])
-            self.assertEqual(history.forecast("a", quota, now).basis_seconds, 1800)
+            self.assertEqual(history.samples("a", quota)[0], (now - 3600, 73))
+            self.assertEqual(history.forecast("a", quota, now).basis_seconds, 3600)
 
     def test_forecast_can_start_with_measurable_short_window(self):
         with TemporaryDirectory() as directory:
@@ -167,12 +172,59 @@ class AccountTests(unittest.TestCase):
             now = 3000000
             reset = now + 66 * 3600
             quota = Quota(80, reset)
-            history.record("a", Quota(84, reset), now - 3600)
+            for offset, balance in [(3600, 84), (2700, 83), (1800, 82), (900, 81)]:
+                history.record("a", Quota(balance, reset), now - offset)
             history.record("a", quota, now)
             estimate = history.forecast("a", quota, now)
             self.assertEqual(estimate.empty_at, now + 20 * 3600)
             self.assertEqual(estimate.basis_seconds, 3600)
             self.assertEqual(estimate.rate_per_hour, 4)
+
+    def test_forecast_waits_after_a_gap_and_keeps_its_date_until_consumption_changes(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            start = 3000000
+            reset = start + 72 * 3600
+            first = Quota(80, reset)
+            history.record("a", Quota(90, reset), start - 72 * 3600)
+            history.record("a", first, start)
+            self.assertIsNone(history.forecast("a", first, start))
+            for minutes, balance in [(15, 80), (30, 79), (45, 79), (60, 78)]:
+                history.record("a", Quota(balance, reset), start + minutes * 60)
+            quota = Quota(78, reset)
+            last_drop = start + 3600
+            estimate = history.forecast("a", quota, last_drop)
+            self.assertEqual(estimate.empty_at, last_drop + 39 * 3600)
+            self.assertIsNone(history.forecast("a", quota, last_drop + 901))
+            for minutes in (15, 30, 45, 60):
+                history.record("a", quota, last_drop + minutes * 60)
+                self.assertEqual(history.forecast("a", quota, last_drop + minutes * 60), estimate)
+            self.assertIsNone(history.forecast("a", quota, last_drop + 3601))
+
+    def test_forecast_discards_samples_before_a_balance_increase(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            now = 3000000
+            reset = now + 24 * 3600
+            quota = Quota(65, reset)
+            for offset, balance in [(4500, 72), (3600, 69), (2700, 66), (1800, 68), (900, 68), (0, 65)]:
+                history.record("a", Quota(balance, reset), now - offset)
+            self.assertIsNone(history.forecast("a", quota, now))
+
+    def test_old_decline_fades_before_leaving_the_forecast_window(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            now = 3000000
+            reset = now + 24 * 3600
+            history.record("a", Quota(74, reset), now - 3 * 3600)
+            for offset in range(165, 0, -15):
+                history.record("a", Quota(72, reset), now - offset * 60)
+            history.record("a", Quota(71, reset), now)
+            previous = history.forecast("a", Quota(71, reset), now)
+            history.record("a", Quota(70, reset), now + 900)
+            current = history.forecast("a", Quota(70, reset), now + 900)
+            self.assertGreater(current.rate_per_hour, previous.rate_per_hour)
+            self.assertLess(current.empty_at, previous.empty_at)
 
     def test_flat_short_window_keeps_observations_without_a_countdown(self):
         with TemporaryDirectory() as directory:
