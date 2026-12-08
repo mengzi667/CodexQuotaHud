@@ -25,6 +25,10 @@ def number(value):
     return type(value) in (int, float) and 0 <= value < float("inf")
 
 
+def _usable_interval(seconds, decline):
+    return decline >= 0 and (decline == 0 or seconds <= MAX_FORECAST_SAMPLE_GAP)
+
+
 @dataclass(frozen=True)
 class Quota:
     remaining: float
@@ -226,16 +230,27 @@ class QuotaHistory:
             return Estimate(None, quota.remaining, idle_seconds, 0, idle_seconds=idle_seconds)
 
         span, weighted_seconds, weighted_decline = measured
-        # After the last balance change, equal samples establish zero net consumption.
-        idle_seconds = latest_stamp - anchor
-        rate = weighted_decline / (weighted_seconds + idle_seconds)
+        # Keep confirmed observations since the trusted rate, including those before a new drop.
+        observed_seconds = observed_decline = idle_seconds = 0
+        for cursor in range(index + 1, len(samples)):
+            stamp, balance = samples[cursor]
+            previous_stamp, previous_balance = samples[cursor - 1]
+            seconds = stamp - previous_stamp
+            decline = previous_balance - balance
+            if not _usable_interval(seconds, decline):
+                continue
+            observed_seconds += seconds
+            observed_decline += decline
+            if decline == 0:
+                idle_seconds += seconds
+        rate = (weighted_decline + observed_decline) / (weighted_seconds + observed_seconds)
         projection_start = latest_stamp
         empty_at = projection_start + quota.remaining / rate
         if empty_at <= now:
             projection_start = now
             empty_at = projection_start + quota.remaining / rate
         reset_balance = max(0, quota.remaining - (quota.reset_at - projection_start) * rate)
-        return Estimate(empty_at, reset_balance, span + idle_seconds, rate * 3600,
+        return Estimate(empty_at, reset_balance, span + observed_seconds, rate * 3600,
                         using_last_rate=anchor != samples[index][0], idle_seconds=idle_seconds)
 
     def _rate_ending_at(self, samples, index, minimum_span):
@@ -246,8 +261,7 @@ class QuotaHistory:
         for cursor in range(index, 0, -1):
             stamp, balance = samples[cursor]
             previous_stamp, previous_balance = samples[cursor - 1]
-            consumes_across_gap = stamp - previous_stamp > MAX_FORECAST_SAMPLE_GAP and balance != previous_balance
-            if balance > previous_balance or consumes_across_gap:
+            if not _usable_interval(stamp - previous_stamp, previous_balance - balance):
                 break
             if anchor - previous_stamp > self.forecast_seconds:
                 break

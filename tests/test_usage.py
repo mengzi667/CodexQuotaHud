@@ -238,6 +238,22 @@ class AccountTests(unittest.TestCase):
             self.assertIsNotNone(estimate)
             self.assertEqual(estimate.rate_per_hour, 2)
 
+    def test_forecast_keeps_confirmed_idle_when_a_single_new_drop_needs_the_previous_rate(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            now = 3000000
+            reset = now + 60 * 3600
+            for offset, balance in [(3600, 82), (2700, 81), (1800, 80), (900, 79), (0, 78)]:
+                history.record("a", Quota(balance, reset), now - offset)
+            resumed = now + 12 * 3600
+            history.record("a", Quota(78, reset), resumed - 120)
+            quota = Quota(77, reset)
+            history.record("a", quota, resumed)
+            estimate = history.forecast("a", quota, resumed)
+            self.assertTrue(estimate.using_last_rate)
+            self.assertEqual(estimate.idle_seconds, 12 * 3600 - 120)
+            self.assertAlmostEqual(estimate.rate_per_hour, 5 / 13)
+
     def test_forecast_discards_samples_before_a_balance_increase(self):
         with TemporaryDirectory() as directory:
             history = QuotaHistory(Path(directory) / "history.json")

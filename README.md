@@ -42,6 +42,10 @@ Windows 版 Codex App 的输入框底栏小窗。可查看周额度与 5 小时�
 
 记录每个发布版本的新增功能、行为调整和问题修复，按版本从新到旧排列。后续发布时在本节顶部补充版本号、发布日期和用户可见的改动。
 
+### v0.3.3 · 2026-12-08
+
+- 修复少量新消耗触发历史速率回退时漏算隔夜等已确认空闲的问题。预测会同时计入上一次可靠速率建立后可确认的消耗和空闲。
+
 ### v0.3.2 · 2026-12-07
 
 - 耗尽预测将余额持平的空闲时长计入平均消耗速率，并在图例标明「含空闲」。空闲越久，预测会随新的实测采样逐步调整。
@@ -79,7 +83,7 @@ Windows 版 Codex App 的输入框底栏小窗。可查看周额度与 5 小时�
 ```powershell
 python -m unittest discover -s tests -v
 python app.py --check
-python build_release.py 0.3.2
+python build_release.py 0.3.3
 ```
 
 `--check` 只报告字段是否可用。界面测试需要 Edge 和 Playwright。打包脚本按文件清单生成 ZIP 和 SHA-256，输出在 `dist`。
