@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app import popup_card_space, popup_window_geometry
 from composer_locator import ComposerLocator
 from window_target import CodexWindow, app_process_path, composer_position
 
@@ -66,6 +67,19 @@ class WindowTargetTests(unittest.TestCase):
         self.assertGreaterEqual(y, 100)
         self.assertLess(x, 0)
         self.assertLessEqual(x + round(width * 1.25), -180)
+
+    def test_popup_shadow_and_slide_viewport_stay_above_the_composer(self):
+        window = (-1600, 100, 0, 900)
+        composer = (-1000, 720, -180, 850)
+        row = (-990, 801, -190, 837)
+        for scale in (1, 1.25, 1.5, 2):
+            with self.subTest(scale=scale):
+                _, top, width, height = composer_position(window, composer, row, [], scale, 430, True)
+                card_bottom = top + round(height * scale)
+                space = popup_card_space(-480, card_bottom, width, height, scale, window)
+                _, popup_top, _, popup_height = popup_window_geometry(space, 350)
+                self.assertLessEqual(popup_top + popup_height, composer[1])
+                self.assertGreaterEqual(popup_top, window[1])
 
     def test_ambiguous_or_occluded_composer_has_no_top_bar_fallback(self):
         window = (0, 0, 700, 600)

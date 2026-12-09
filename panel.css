@@ -902,6 +902,8 @@
   /* ── Original Full-Viewport Popup Slide Animation (345ms open / 285ms close) ── */
   html[data-popup-slide] { overflow: hidden; }
   html[data-popup-slide] #codex-quota-charts {
+    --cq-popup-shadow: 16px;
+    --cq-popup-bottom-shadow: 6px;
     display: flex;
     flex-direction: column;
     justify-content: safe flex-end;
@@ -910,12 +912,12 @@
     scrollbar-width: none;
     overflow-anchor: none;
     box-sizing: border-box;
-    padding: 16px;
+    padding: var(--cq-popup-shadow) var(--cq-popup-shadow) var(--cq-popup-bottom-shadow);
   }
   html[data-popup-slide] #codex-quota-charts[data-popup-resting="true"] { overflow-y: auto; }
   html[data-popup-slide] #codex-quota-charts .cq-window {
     flex: none;
-    transform: translateY(calc(100% + 32px));
+    transform: translateY(calc(100% + var(--cq-popup-shadow) + var(--cq-popup-bottom-shadow)));
   }
   html[data-popup-slide] #codex-quota-charts[data-popup-animate] .cq-window {
     transition: transform 285ms cubic-bezier(.45, 0, .72, .65);

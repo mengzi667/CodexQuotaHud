@@ -22,7 +22,8 @@ CHINA = timezone(timedelta(hours=8), name="Asia/Shanghai")
 PLOT_LOOKBACK_SECONDS = 24 * 60 * 60
 POPUP_CARD_WIDTH = 456
 POPUP_INITIAL_CARD_HEIGHT = 480
-POPUP_SHADOW_MARGIN = 16  # CSS px on each side of the card.
+POPUP_SHADOW_MARGIN = 16  # CSS px above and alongside the card.
+POPUP_BOTTOM_SHADOW_MARGIN = 6  # Fit the gap above the composer.
 POPUP_CLOSE_FALLBACK_MS = 560
 
 
@@ -46,7 +47,7 @@ def popup_card_space(center_x, bottom, width, max_height, scale, work_area):
     margin = round(POPUP_SHADOW_MARGIN * scale)
     left += margin
     right -= margin
-    bottom = min(bottom, work_bottom - margin)
+    bottom = min(bottom, work_bottom - round(POPUP_BOTTOM_SHADOW_MARGIN * scale))
     width = min(width, math.floor((right - left) / scale))
     max_height = min(max_height, math.floor((bottom - top - margin) / scale))
     if width < 250 or max_height < 100:
@@ -59,19 +60,17 @@ def popup_card_space(center_x, bottom, width, max_height, scale, work_area):
 def popup_window_geometry(card_space, card_height):
     x, bottom, width, max_height, scale = card_space
     margin = round(POPUP_SHADOW_MARGIN * scale)
+    bottom_margin = round(POPUP_BOTTOM_SHADOW_MARGIN * scale)
     width_px = round(width * scale)
     height_px = round(min(card_height, max_height) * scale)
-    return x - margin, bottom - height_px - margin, width_px + 2 * margin, height_px + 2 * margin
+    return x - margin, bottom - height_px - margin, width_px + 2 * margin, height_px + margin + bottom_margin
 
 
 def popup_viewport_style():
     return f"""
         html[data-popup-slide] #codex-quota-charts {{
-            box-sizing: border-box;
-            padding: {POPUP_SHADOW_MARGIN}px;
-        }}
-        html[data-popup-slide] #codex-quota-charts:not([data-popup-open="true"]) .cq-window {{
-            transform: translateY(calc(100% + {2 * POPUP_SHADOW_MARGIN}px));
+            --cq-popup-shadow: {POPUP_SHADOW_MARGIN}px;
+            --cq-popup-bottom-shadow: {POPUP_BOTTOM_SHADOW_MARGIN}px;
         }}
     """
 
@@ -395,9 +394,9 @@ def launch(preview):
         def build_popup(self):
             view = PopupView()
             view.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-            margin = 2 * POPUP_SHADOW_MARGIN
             self.setup_window(view, "Codex Quota HUD details",
-                              POPUP_CARD_WIDTH + margin, self.popup_card_height + margin)
+                              POPUP_CARD_WIDTH + 2 * POPUP_SHADOW_MARGIN,
+                              self.popup_card_height + POPUP_SHADOW_MARGIN + POPUP_BOTTOM_SHADOW_MARGIN)
             page = LocalPage(self.profile, view)
             page.setBackgroundColor(Qt.GlobalColor.transparent)
             view.setPage(page)
@@ -507,7 +506,7 @@ def launch(preview):
             # A collapsed reset list reserves card space above the visible body.
             content = self.popup_mask_height
             if content:
-                content += 2 * POPUP_SHADOW_MARGIN
+                content += POPUP_SHADOW_MARGIN + POPUP_BOTTOM_SHADOW_MARGIN
             bounds = (0, height - content, self.popup.width(), content) if 0 < content < height else None
             if bounds != self.popup_mask:
                 self.popup_mask = bounds

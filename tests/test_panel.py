@@ -16,6 +16,7 @@ except ImportError:
 EDGE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 PANEL = Path(__file__).resolve().parents[1] / "panel.html"
 SHADOW_MARGIN = 16
+BOTTOM_SHADOW_MARGIN = 6
 
 
 @unittest.skipUnless(sync_playwright and EDGE.is_file(), "Edge and Playwright are required for panel tests")
@@ -39,7 +40,7 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(page.evaluate("typeof window.hudSetPopupOpen"), "function")
             top = "() => document.querySelector('.cq-window').getBoundingClientRect().top"
             self.assertGreaterEqual(page.evaluate(top), 500)
-            resting_top = 500 - SHADOW_MARGIN - page.locator(".cq-window").bounding_box()["height"]
+            resting_top = 500 - BOTTOM_SHADOW_MARGIN - page.locator(".cq-window").bounding_box()["height"]
             opening = page.evaluate("""
                 async () => {
                     const shell = document.querySelector('.cq-window');
@@ -134,7 +135,7 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(opening, sorted(opening))
             self.assertAlmostEqual(
                 page.locator(".cq-window").evaluate("node => node.getBoundingClientRect().bottom"),
-                720 - SHADOW_MARGIN,
+                720 - BOTTOM_SHADOW_MARGIN,
                 delta=1,
             )
             page.evaluate("""() => { window.firstCard = document.querySelector('#card-list li'); }""")
