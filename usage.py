@@ -219,7 +219,9 @@ class QuotaHistory:
             if anchor is None:
                 anchor = stamp
             if balance < previous_balance:
-                measured = self._rate_ending_at(samples, index, minimum_span)
+                # Confirmed idle after the latest drop can complete the observation period.
+                idle_after_drop = latest_stamp - stamp if stamp == anchor else 0
+                measured = self._rate_ending_at(samples, index, minimum_span - idle_after_drop)
                 if measured is not None:
                     break
         else:

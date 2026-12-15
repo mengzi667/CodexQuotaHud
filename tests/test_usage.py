@@ -180,6 +180,24 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(estimate.basis_seconds, 3600)
             self.assertEqual(estimate.rate_per_hour, 4)
 
+    def test_forecast_qualifies_when_idle_completes_the_observation_period(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            start = 3000000
+            reset = start + 72 * 3600
+            for minutes, balance in [(0, 80), (15, 78), (30, 76), (45, 76), (59, 76)]:
+                history.record("a", Quota(balance, reset), start + minutes * 60)
+            quota = Quota(76, reset)
+            self.assertIsNone(history.forecast("a", quota, start + 59 * 60))
+
+            now = start + 3600
+            history.record("a", quota, now)
+            estimate = history.forecast("a", quota, now)
+            self.assertIsNotNone(estimate)
+            self.assertEqual(estimate.basis_seconds, 3600)
+            self.assertEqual(estimate.idle_seconds, 1800)
+            self.assertEqual(estimate.rate_per_hour, 4)
+
     def test_forecast_lowers_the_rate_as_measured_idle_time_accumulates(self):
         with TemporaryDirectory() as directory:
             history = QuotaHistory(Path(directory) / "history.json")
