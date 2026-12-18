@@ -7,7 +7,7 @@ import queue
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -22,6 +22,9 @@ MAX_FORECAST_SAMPLE_GAP = 15 * 60
 WEEKLY_PROJECTION_SECONDS = 24 * 3600
 MIN_WEEKLY_PROJECTION_SECONDS = 6 * 3600
 WEEKLY_PROJECTION_EDGE_SECONDS = 30 * 60
+WEEKLY_ACCELERATION_SECONDS = 6 * 3600
+MIN_WEEKLY_ACCELERATION_SECONDS = 270 * 60
+WEEKLY_ACCELERATION_WEIGHT = 0.25
 
 
 def number(value):
@@ -295,6 +298,22 @@ class QuotaHistory:
             preceding = {stamp: (stamp, reset, balance) for stamp, reset, balance in self.accounts.get(scope, [])
                          if stamp < first_stamp and abs(quota.reset_at - reset) > RESET_CLOCK_TOLERANCE}
         points = [*preceding.values(), *((stamp, quota.reset_at, balance) for stamp, balance in samples)]
+        baseline = self._projection_pace(points, cutoff, MIN_WEEKLY_PROJECTION_SECONDS)
+        if baseline is None:
+            return None
+        six_hour = self._projection_pace(points, latest_stamp - WEEKLY_ACCELERATION_SECONDS,
+                                        MIN_WEEKLY_ACCELERATION_SECONDS)
+        if six_hour is None or six_hour.rate <= baseline.rate:
+            return baseline
+        coverage = (six_hour.basis_seconds - MIN_WEEKLY_ACCELERATION_SECONDS) / (
+            WEEKLY_ACCELERATION_SECONDS - MIN_WEEKLY_ACCELERATION_SECONDS
+        )
+        adjusted_rate = baseline.rate + (six_hour.rate - baseline.rate) * WEEKLY_ACCELERATION_WEIGHT * coverage
+        return replace(baseline, rate=adjusted_rate)
+
+    @staticmethod
+    def _projection_pace(points, cutoff, minimum_span):
+        latest_stamp = points[-1][0]
         observed_seconds = weighted_seconds = weighted_decline = idle_seconds = 0
         for index in range(len(points) - 1, 0, -1):
             stamp, reset, balance = points[index]
@@ -319,7 +338,7 @@ class QuotaHistory:
             weighted_decline += decline * weight / duration
             if decline == 0:
                 idle_seconds += seconds
-        if observed_seconds < MIN_WEEKLY_PROJECTION_SECONDS:
+        if observed_seconds < minimum_span:
             return None
         return _Pace(weighted_decline / weighted_seconds, observed_seconds, idle_seconds)
 

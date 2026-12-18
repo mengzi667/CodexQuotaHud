@@ -326,7 +326,11 @@ class AccountTests(unittest.TestCase):
             self.assertTrue(estimate.uses_long_window)
             self.assertEqual(estimate.basis_seconds, 8.75 * 3600)
             self.assertEqual(estimate.idle_seconds, 7.5 * 3600)
-            self.assertAlmostEqual(estimate.empty_at, now + 72 * (8.5 / 7) * 3600)
+            daily_rate = 7 / 8.5
+            six_hour_rate = 6 / 4.25
+            partial_weight = 0.25 * (4.75 - 4.5) / (6 - 4.5)
+            self.assertAlmostEqual(estimate.empty_at,
+                                   now + 72 * 3600 / (daily_rate + partial_weight * (six_hour_rate - daily_rate)))
 
     def test_weekly_deadline_prorates_closed_gaps_with_known_net_usage(self):
         with TemporaryDirectory() as directory:
@@ -376,6 +380,20 @@ class AccountTests(unittest.TestCase):
             history.record("a", quota, now + 32 * 60)
             settled = history.forecast("a", quota, now + 32 * 60)
             self.assertLess(settled.at_reset, after.at_reset - 2.5)
+
+    def test_weekly_projection_accounts_for_faster_consumption_over_six_hours(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            now = 3000000
+            reset = now + 96 * 3600
+            history.record("a", Quota(90, reset), now - 24 * 3600)
+            for step in range(25):
+                history.record("a", Quota(90 - step / 4, reset), now - 6 * 3600 + step * 900)
+
+            estimate = history.forecast("a", Quota(84, reset), now)
+            daily_rate = 5.75 / 23.5
+            self.assertAlmostEqual(estimate.rate_per_hour, 1)
+            self.assertAlmostEqual(estimate.at_reset, 84 - 96 * (0.75 * daily_rate + 0.25))
 
 
 if __name__ == "__main__":
