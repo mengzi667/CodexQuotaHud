@@ -310,6 +310,73 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(estimate.rate_per_hour, 0)
             self.assertEqual(estimate.at_reset, quota.remaining)
 
+    def test_weekly_deadline_uses_prior_cycles_without_changing_recent_speed(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            now = 3000000
+            previous_reset = now - 5 * 3600
+            reset = previous_reset + 7 * 24 * 3600
+            for hours_ago, balance in [(10, 95), (9.75, 94), (6, 94), (5.25, 94)]:
+                history.record("a", Quota(balance, previous_reset), now - hours_ago * 3600)
+            for hours_ago, balance in [(4, 80), (1, 80), (0.75, 78), (0.5, 76), (0.25, 74), (0, 72)]:
+                history.record("a", Quota(balance, reset), now - hours_ago * 3600)
+
+            estimate = history.forecast("a", Quota(72, reset), now)
+            self.assertEqual(estimate.rate_per_hour, 8)
+            self.assertTrue(estimate.uses_long_window)
+            self.assertEqual(estimate.basis_seconds, 8.75 * 3600)
+            self.assertEqual(estimate.idle_seconds, 7.5 * 3600)
+            self.assertAlmostEqual(estimate.empty_at, now + 72 * (8.5 / 7) * 3600)
+
+    def test_weekly_deadline_prorates_closed_gaps_with_known_net_usage(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            now = 3000000
+            reset = now + 72 * 3600
+            for hours_ago, balance in [(25, 100), (18, 93), (15, 90), (3, 90), (0, 89)]:
+                history.record("a", Quota(balance, reset), now - hours_ago * 3600)
+
+            estimate = history.forecast("a", Quota(89, reset), now)
+            self.assertIsNotNone(estimate)
+            self.assertTrue(estimate.uses_long_window)
+            self.assertIsNone(estimate.rate_per_hour)
+            self.assertEqual(estimate.basis_seconds, 24 * 3600)
+            self.assertEqual(estimate.idle_seconds, 12 * 3600)
+            self.assertAlmostEqual(estimate.at_reset, 89 - 72 * (58 / 141))
+
+    def test_weekly_projection_remains_stable_at_sampling_gap_boundary(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            now = 3000000
+            reset = now + 96 * 3600
+            for hours_ago, balance in [(24, 80), (10, 79), (4, 79), (3, 75), (1, 72), (0, 72)]:
+                history.record("a", Quota(balance, reset), now - hours_ago * 3600)
+
+            quota = Quota(72, reset)
+            before = history.forecast("a", quota, now)
+            history.record("a", quota, now + 120)
+            after = history.forecast("a", quota, now + 120)
+            self.assertEqual(after.basis_seconds, 24 * 3600)
+            self.assertLess(abs(after.at_reset - before.at_reset), 0.1)
+
+    def test_weekly_projection_does_not_extrapolate_a_new_quota_step_immediately(self):
+        with TemporaryDirectory() as directory:
+            history = QuotaHistory(Path(directory) / "history.json")
+            now = 3000000
+            reset = now + 96 * 3600
+            for hours_ago, balance in [(24, 85), (12, 80), (0, 80)]:
+                history.record("a", Quota(balance, reset), now - hours_ago * 3600)
+
+            before = history.forecast("a", Quota(80, reset), now)
+            quota = Quota(79, reset)
+            history.record("a", quota, now + 120)
+            after = history.forecast("a", quota, now + 120)
+            self.assertLess(abs(after.at_reset - (before.at_reset - 1)), 0.3)
+
+            history.record("a", quota, now + 32 * 60)
+            settled = history.forecast("a", quota, now + 32 * 60)
+            self.assertLess(settled.at_reset, after.at_reset - 2.5)
+
 
 if __name__ == "__main__":
     unittest.main()

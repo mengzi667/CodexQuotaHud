@@ -5,6 +5,7 @@ import ctypes
 import json
 import math
 import os
+import subprocess
 import sys
 import time
 from bisect import bisect_left
@@ -25,6 +26,7 @@ POPUP_INITIAL_CARD_HEIGHT = 480
 POPUP_SHADOW_MARGIN = 16  # CSS px above and alongside the card.
 POPUP_BOTTOM_SHADOW_MARGIN = 6  # Fit the gap above the composer.
 POPUP_CLOSE_FALLBACK_MS = 560
+WIDGET_ALREADY_RUNNING = 2
 
 
 class MonitorInfo(ctypes.Structure):
@@ -116,7 +118,7 @@ def launch(preview):
     from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton, QStyle, QSystemTrayIcon
 
     from composer_locator import ComposerLocator
-    from window_target import LAUNCHER_HEIGHT, LAUNCHER_WIDTH, CodexWindow, composer_position
+    from window_target import FULL_LAUNCHER_MIN_WIDTH, LAUNCHER_HEIGHT, LAUNCHER_WIDTH, CodexWindow, composer_position
 
     data_dir = Path(os.environ["LOCALAPPDATA"]) / "CodexQuotaHud"
     data_dir.mkdir(exist_ok=True)
@@ -218,6 +220,7 @@ def launch(preview):
             remaining, amount, reset_time, exhaustion, warning, _ = self.usage
             center_y = self.height() / 2
             chevron_x = self.width() - 13
+            show_dates = self.width() >= FULL_LAUNCHER_MIN_WIDTH
             date_font = self.small_date_font if self.width() < 245 else self.date_font
             painter.setFont(date_font)
             metrics = painter.fontMetrics()
@@ -227,7 +230,8 @@ def launch(preview):
             if exhaustion:
                 dates_width += group_gap + icon_spacing + metrics.horizontalAdvance(exhaustion)
             meter_left = 8
-            meter_width = min(70, chevron_x - 9 - meter_left - meter_gap - dates_width)
+            date_space = meter_gap + dates_width if show_dates else 0
+            meter_width = min(70, chevron_x - 9 - meter_left - date_space)
             meter_border = self.warning_meter_border if warning else self.meter_border
             meter = QRectF(meter_left, center_y - 8, meter_width, 16)
             painter.setPen(QPen(meter_border, 1))
@@ -245,21 +249,22 @@ def launch(preview):
             painter.setPen(self.foreground)
             painter.drawText(meter, Qt.AlignmentFlag.AlignCenter, amount)
 
-            painter.setFont(date_font)
-            date_left = meter.right() + meter_gap
-            baseline = center_y + (metrics.ascent() - metrics.descent()) / 2
-            self.paint_reset_icon(painter, date_left + 4, center_y)
-            painter.setPen(self.muted)
-            painter.drawText(QPointF(date_left + icon_spacing, baseline), reset_time)
-            if exhaustion:
-                ink = self.warning_ink if warning else self.reset_ink
-                forecast_left = date_left + reset_width + group_gap
-                divider_x = forecast_left - group_gap / 2
-                painter.setPen(QPen(self.border, 1))
-                painter.drawLine(QPointF(divider_x, center_y - 5), QPointF(divider_x, center_y + 5))
-                self.paint_forecast_icon(painter, forecast_left + 4, center_y)
-                painter.setPen(ink)
-                painter.drawText(QPointF(forecast_left + icon_spacing, baseline), exhaustion)
+            if show_dates:
+                painter.setFont(date_font)
+                date_left = meter.right() + meter_gap
+                baseline = center_y + (metrics.ascent() - metrics.descent()) / 2
+                self.paint_reset_icon(painter, date_left + 4, center_y)
+                painter.setPen(self.muted)
+                painter.drawText(QPointF(date_left + icon_spacing, baseline), reset_time)
+                if exhaustion:
+                    ink = self.warning_ink if warning else self.reset_ink
+                    forecast_left = date_left + reset_width + group_gap
+                    divider_x = forecast_left - group_gap / 2
+                    painter.setPen(QPen(self.border, 1))
+                    painter.drawLine(QPointF(divider_x, center_y - 5), QPointF(divider_x, center_y + 5))
+                    self.paint_forecast_icon(painter, forecast_left + 4, center_y)
+                    painter.setPen(ink)
+                    painter.drawText(QPointF(forecast_left + icon_spacing, baseline), exhaustion)
 
             painter.setPen(QPen(self.muted, 1.4, Qt.PenStyle.SolidLine,
                                 Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
@@ -308,7 +313,7 @@ def launch(preview):
                     detail = f"预计耗尽 {exhaustion}，与重置同一时刻"
                 if estimate.idle_seconds:
                     detail = "含空闲用时 · " + detail
-                elif estimate.using_last_rate:
+                elif estimate.using_last_rate and not estimate.uses_long_window:
                     detail = "按上次速率 · " + detail
             usage = (remaining, amount, reset_time, exhaustion, warning, detail)
             if usage != self.usage:
@@ -686,10 +691,27 @@ def launch(preview):
     lock = QLockFile(str(data_dir / "app.lock"))
     if not lock.tryLock(0):
         QMessageBox.information(None, "Codex 用量与额度", "小窗已在运行，可从系统托盘操作。")
-        return 1
+        return WIDGET_ALREADY_RUNNING
     hud = Hud()
     app.aboutToQuit.connect(hud.close)
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        lock.unlock()
+
+
+def supervise_widget():
+    command = [sys.executable, str(ROOT / "app.py"), "--widget"]
+    failures = 0
+    while True:
+        started = time.monotonic()
+        result = subprocess.run(command, cwd=ROOT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode in (0, WIDGET_ALREADY_RUNNING):
+            return result.returncode
+        failures = 1 if time.monotonic() - started >= 60 else failures + 1
+        if failures > 3:
+            return result.returncode
+        time.sleep(2 * failures)
 
 
 def main():
@@ -698,6 +720,7 @@ def main():
     parser = argparse.ArgumentParser(description="Read-only Windows Codex usage panel")
     parser.add_argument("--check", action="store_true", help="Probe availability without displaying account values")
     parser.add_argument("--preview", action="store_true", help="Open the live panel without following a Codex window")
+    parser.add_argument("--widget", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.check:
         try:
@@ -705,7 +728,9 @@ def main():
         except (OSError, RuntimeError) as error:
             print(str(error), file=sys.stderr)
             return 1
-    return launch(args.preview)
+    if args.preview or args.widget:
+        return launch(args.preview)
+    return supervise_widget()
 
 
 if __name__ == "__main__":

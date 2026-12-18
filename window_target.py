@@ -10,6 +10,9 @@ from pathlib import PureWindowsPath
 
 LAUNCHER_WIDTH = 270
 LAUNCHER_HEIGHT = 28
+FULL_LAUNCHER_MIN_WIDTH = 220
+COMPACT_LAUNCHER_WIDTH = 76
+COMPACT_LAUNCHER_MIN_WIDTH = 58
 
 
 def app_process_path(image, program_files, local_app_data):
@@ -55,8 +58,10 @@ def composer_position(window, composer, row, controls, scale, desired_height, ex
     end -= math.ceil(28 * scale)
     width = min(LAUNCHER_WIDTH, math.floor((end - start) / scale))
     height = min(desired_height, LAUNCHER_HEIGHT, math.floor((row_bottom - row_top) / scale))
-    if width < 220 or height < 23:
+    if width < COMPACT_LAUNCHER_MIN_WIDTH or height < 23:
         return None
+    if width < FULL_LAUNCHER_MIN_WIDTH:
+        width = min(width, COMPACT_LAUNCHER_WIDTH)
     x = start + (end - start - round(width * scale)) // 2
     y = row_top + (row_bottom - row_top - round(height * scale)) // 2
     return x, y, width, height

@@ -19,6 +19,9 @@ FIVE_HOUR_MINUTES = 5 * 60
 FIVE_HOUR_SECONDS = FIVE_HOUR_MINUTES * 60
 RESET_CLOCK_TOLERANCE = 60
 MAX_FORECAST_SAMPLE_GAP = 15 * 60
+WEEKLY_PROJECTION_SECONDS = 24 * 3600
+MIN_WEEKLY_PROJECTION_SECONDS = 6 * 3600
+WEEKLY_PROJECTION_EDGE_SECONDS = 30 * 60
 
 
 def number(value):
@@ -27,6 +30,11 @@ def number(value):
 
 def _usable_interval(seconds, decline):
     return decline >= 0 and (decline == 0 or seconds <= MAX_FORECAST_SAMPLE_GAP)
+
+
+def _weekly_edge_discount(distance):
+    # Area of the remaining triangular weight discount at either window edge.
+    return max(0, WEEKLY_PROJECTION_EDGE_SECONDS - distance) ** 2 / (2 * WEEKLY_PROJECTION_EDGE_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -127,6 +135,15 @@ class Estimate:
     rate_per_hour: float | None = None
     using_last_rate: bool = False
     idle_seconds: float = 0
+    uses_long_window: bool = False
+
+
+@dataclass(frozen=True)
+class _Pace:
+    rate: float  # Percentage points per second.
+    basis_seconds: float
+    idle_seconds: float
+    using_last_rate: bool = False
 
 
 class QuotaHistory:
@@ -201,8 +218,6 @@ class QuotaHistory:
             return None
         if quota.remaining == 0:
             return Estimate(now, 0)
-        # A weekly forecast needs an hour of evidence; the 5-hour window needs half an hour.
-        minimum_span = min(3600, self.forecast_seconds / 2)
         samples = [(stamp, value) for stamp, value in self.samples(scope, quota) if stamp <= now]
         if not samples:
             return None
@@ -210,6 +225,29 @@ class QuotaHistory:
         if latest_balance != quota.remaining or now - latest_stamp > MAX_FORECAST_SAMPLE_GAP:
             return None
 
+        recent = self._recent_pace(samples)
+        long_window = self._weekly_pace(scope, quota, samples) if self.window_seconds == WEEK_SECONDS else None
+        projection = long_window or recent
+        if projection is None:
+            return None
+
+        empty_at = None
+        reset_balance = quota.remaining
+        if projection.rate > 0:
+            time_to_empty = quota.remaining / projection.rate
+            projection_start = now if latest_stamp + time_to_empty <= now else latest_stamp
+            empty_at = projection_start + time_to_empty
+            reset_balance = max(0, quota.remaining - (quota.reset_at - projection_start) * projection.rate)
+        return Estimate(
+            empty_at, reset_balance, projection.basis_seconds,
+            rate_per_hour=recent.rate * 3600 if recent else None,
+            using_last_rate=recent.using_last_rate if recent else False,
+            idle_seconds=projection.idle_seconds, uses_long_window=long_window is not None,
+        )
+
+    def _recent_pace(self, samples):
+        minimum_span = min(3600, self.forecast_seconds / 2)
+        latest_stamp = samples[-1][0]
         anchor = None
         for index in range(len(samples) - 1, 0, -1):
             stamp, balance = samples[index]
@@ -229,7 +267,7 @@ class QuotaHistory:
             idle_seconds = latest_stamp - flat_since
             if idle_seconds < minimum_span:
                 return None
-            return Estimate(None, quota.remaining, idle_seconds, 0, idle_seconds=idle_seconds)
+            return _Pace(0, idle_seconds, idle_seconds)
 
         span, weighted_seconds, weighted_decline = measured
         # Keep confirmed observations since the trusted rate, including those before a new drop.
@@ -246,14 +284,44 @@ class QuotaHistory:
             if decline == 0:
                 idle_seconds += seconds
         rate = (weighted_decline + observed_decline) / (weighted_seconds + observed_seconds)
-        projection_start = latest_stamp
-        empty_at = projection_start + quota.remaining / rate
-        if empty_at <= now:
-            projection_start = now
-            empty_at = projection_start + quota.remaining / rate
-        reset_balance = max(0, quota.remaining - (quota.reset_at - projection_start) * rate)
-        return Estimate(empty_at, reset_balance, span + observed_seconds, rate * 3600,
-                        using_last_rate=anchor != samples[index][0], idle_seconds=idle_seconds)
+        return _Pace(rate, span + observed_seconds, idle_seconds, using_last_rate=anchor != samples[index][0])
+
+    def _weekly_pace(self, scope, quota, samples):
+        latest_stamp = samples[-1][0]
+        cutoff = latest_stamp - WEEKLY_PROJECTION_SECONDS
+        first_stamp = samples[0][0]
+        preceding = {}
+        if first_stamp > cutoff:
+            preceding = {stamp: (stamp, reset, balance) for stamp, reset, balance in self.accounts.get(scope, [])
+                         if stamp < first_stamp and abs(quota.reset_at - reset) > RESET_CLOCK_TOLERANCE}
+        points = [*preceding.values(), *((stamp, quota.reset_at, balance) for stamp, balance in samples)]
+        observed_seconds = weighted_seconds = weighted_decline = idle_seconds = 0
+        for index in range(len(points) - 1, 0, -1):
+            stamp, reset, balance = points[index]
+            previous_stamp, previous_reset, previous_balance = points[index - 1]
+            if stamp <= cutoff:
+                break
+            if abs(reset - previous_reset) > RESET_CLOCK_TOLERANCE:
+                continue
+            decline = previous_balance - balance
+            if decline < 0:
+                break
+            duration = stamp - previous_stamp
+            if decline and duration > WEEKLY_PROJECTION_SECONDS:
+                continue
+            interval_start = max(previous_stamp, cutoff)
+            seconds = stamp - interval_start
+            # Prorate the net change in a closed interval and taper its contribution at both edges.
+            weight = seconds - (_weekly_edge_discount(interval_start - cutoff) - _weekly_edge_discount(stamp - cutoff))
+            weight -= _weekly_edge_discount(latest_stamp - stamp) - _weekly_edge_discount(latest_stamp - interval_start)
+            observed_seconds += seconds
+            weighted_seconds += weight
+            weighted_decline += decline * weight / duration
+            if decline == 0:
+                idle_seconds += seconds
+        if observed_seconds < MIN_WEEKLY_PROJECTION_SECONDS:
+            return None
+        return _Pace(weighted_decline / weighted_seconds, observed_seconds, idle_seconds)
 
     def _rate_ending_at(self, samples, index, minimum_span):
         anchor, end_balance = samples[index]

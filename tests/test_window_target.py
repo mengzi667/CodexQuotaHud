@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app import popup_card_space, popup_window_geometry
+from app import popup_card_space, popup_window_geometry, supervise_widget
 from composer_locator import ComposerLocator
 from window_target import CodexWindow, app_process_path, composer_position
 
@@ -57,6 +57,26 @@ class WindowTargetTests(unittest.TestCase):
         for controls in ([left, right], [left, context, right]):
             x, y, width, height = composer_position((2560, 0, 5120, 1392), composer, row, controls, 1, 25, False)
             self.assertLessEqual(x + width, context[0] - 4)
+
+    def test_narrow_composer_gap_keeps_a_compact_entry_without_covering_native_controls(self):
+        window = (0, 0, 1100, 800)
+        composer = (100, 620, 836, 765)
+        row = (100, 720, 836, 748)
+        left = (100, 720, 376, 748)
+        right = (553, 720, 836, 748)
+        x, y, width, height = composer_position(window, composer, row, [left, right], 1, 28, False)
+        self.assertEqual((width, height, y), (76, 28, 720))
+        self.assertGreaterEqual(x, left[2] + 4)
+        self.assertLessEqual(x + width, right[0] - 32)
+
+    @patch("app.time.sleep")
+    @patch("app.subprocess.run")
+    def test_supervisor_recovers_from_failure_then_respects_a_normal_exit(self, run, sleep):
+        run.side_effect = [SimpleNamespace(returncode=1), SimpleNamespace(returncode=0)]
+        self.assertEqual(supervise_widget(), 0)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args.args[0][-1], "--widget")
+        sleep.assert_called_once_with(2)
 
     def test_details_open_above_composer_at_negative_monitor_coordinates(self):
         x, y, width, height = composer_position(

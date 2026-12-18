@@ -463,7 +463,7 @@
       const span = estimate.basis_seconds < 3600 ? Math.round(estimate.basis_seconds / 60) + " 分钟"
         : Math.round(estimate.basis_seconds / 360) / 10 + " 小时";
       const description = estimate.idle_seconds ? span + " · 含空闲"
-        : estimate.using_last_rate ? "按上次速率" : "近 " + span + "估算";
+        : estimate.using_last_rate && !estimate.uses_long_window ? "按上次速率" : "近 " + span + "估算";
       put("forecast-span", description);
     } else {
       put("forecast-span", "预计");
